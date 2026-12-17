@@ -25,3 +25,4 @@ export * from './repoMap.js';
 export * from './repoIndex.js';
 export * from './promptCommands.js';
 export * from './unifiedDiff.js';
+export * from './agentV2.js';

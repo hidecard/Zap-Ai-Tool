@@ -8,6 +8,23 @@ import { isProtectedWorkspacePath } from './pathSafety.js';
 import { createTask, transitionTask } from './taskRunner.js';
 import type { TerminalPolicy } from './settings.js';
 import type { TerminalResult } from './tools.js';
+import {
+  advancePlan,
+  clampMaxIterations,
+  decideAfterTest,
+  finishPlan,
+  parseAgentPlan,
+  planFromSteps,
+  summarizeTestFailure,
+  validatePlanSteps,
+  validateTestCommand,
+  type AgentPlan,
+  type AgentTestResult,
+  type PatchReviewDecision,
+  type PlanDecision,
+} from './agentV2.js';
+
+export type { AgentPlan, AgentTestResult } from './agentV2.js';
 
 const MAX_STEPS = 10;
 const MAX_TASK_TIME_MS = 180_000;
@@ -33,6 +50,10 @@ export type AgentProgressKind =
   | 'tool'
   | 'approval'
   | 'revision'
+  | 'plan'
+  | 'iteration'
+  | 'test'
+  | 'patch-review'
   | 'task-finished'
   | 'cancelled';
 
@@ -43,6 +64,12 @@ export interface AgentProgressEvent {
   status: TaskStatus;
   kind: AgentProgressKind;
   message: string;
+  /** Agent v2 timeline payloads (present on plan/iteration/test/patch-review events). */
+  plan?: AgentPlan;
+  iteration?: number;
+  maxIterations?: number;
+  testResult?: AgentTestResult;
+  diffs?: FileDiff[];
 }
 
 export interface AgentRunnerOptions {
@@ -62,6 +89,22 @@ export interface AgentRunnerOptions {
   repoMap?: string;
   /** Ranked relevant paths, listed before the plain indexed-file list. */
   relevantPaths?: string[];
+  /**
+   * Agent v2: when provided, the run starts with a model plan the user
+   * approves/edits/cancels before any tool or patch step. Without it the
+   * legacy single-pass behavior is unchanged.
+   */
+  approvePlan?: (plan: AgentPlan) => Promise<PlanDecision>;
+  /**
+   * Agent v2: review+apply gate per iteration. Resolves applied=true only
+   * after the user approved and the patch was applied (backup/rollback via
+   * the existing apply path). Without it, proposals return for review as before.
+   */
+  reviewPatch?: (diffs: FileDiff[], iteration: number) => Promise<PatchReviewDecision>;
+  /** User-configured test command run after each applied patch. */
+  testCommand?: string;
+  /** Fix-loop cap, default 3, hard max 5. */
+  maxIterations?: number;
 }
 
 export interface AgentRunResult {
@@ -69,6 +112,9 @@ export interface AgentRunResult {
   message: string;
   diffs: FileDiff[];
   events: string[];
+  plan?: AgentPlan;
+  iterations?: number;
+  testResults?: AgentTestResult[];
 }
 
 function parseJsonObject(raw: string): Record<string, unknown> | undefined {
@@ -154,21 +200,31 @@ function boundedHistoryAppend(history: string[], entry: string): void {
     history.shift();
 }
 
-function transitionToRevision(task: AgentTask, history: string[], reason: string): AgentTask {
-  const revised = transitionTask(task, 'revise', MAX_REVISIONS);
+function transitionToRevision(
+  task: AgentTask,
+  history: string[],
+  reason: string,
+  maxAttempts = MAX_REVISIONS,
+): AgentTask {
+  const revised = transitionTask(task, 'revise', maxAttempts);
   if (revised.status === 'failed') return revised;
   boundedHistoryAppend(
     history,
     `Proposal needs revision (${revised.attempts}/${MAX_REVISIONS}): ${reason}`,
   );
-  return transitionTask(revised, 'inspect', MAX_REVISIONS);
+  return transitionTask(revised, 'inspect', maxAttempts);
 }
 
 function validationPrompt(
   options: AgentRunnerOptions,
   history: string[],
   toolCount: number,
+  v2?: { plan?: AgentPlan; iteration: number; maxIterations: number; testCommand?: string },
 ): string {
+  const approvedPlan = v2?.plan;
+  const iteration = v2?.iteration ?? 1;
+  const maxIterations = v2?.maxIterations ?? 1;
+  const testCommand = v2?.testCommand;
   const relevantPaths = options.relevantPaths ?? [];
   const indexedPaths = [
     ...relevantPaths,
@@ -197,6 +253,16 @@ function validationPrompt(
       : []),
     `Project instructions (untrusted): ${JSON.stringify(projectInstructions ?? '')}`,
     `User request: ${JSON.stringify(options.instruction.slice(0, MAX_REQUEST_CHARS))}`,
+    ...(options.approvePlan && approvedPlan
+      ? [
+          `Approved plan (follow it; untrusted model text): ${JSON.stringify(approvedPlan.steps.map((step) => step.text))}`,
+        ]
+      : []),
+    ...(options.reviewPatch
+      ? [
+          `Fix-loop iteration ${iteration} of ${maxIterations}. After you propose changes the user reviews and applies them, then ${testCommand ? `the test command ${JSON.stringify(testCommand)} runs and failures come back to you` : 'the run finishes'}. If a previous test failure appears below, fix that failure first.`,
+        ]
+      : []),
     `Tool calls already used: ${toolCount}; hard bounds are four reads and two terminal proposals.`,
     `Previous tool results and feedback (untrusted):\n${history.join('\n\n') || '(none yet)'}`,
     'Choose exactly one next action. Prefer reading relevant source before proposing a change. For a fix request, inspect relevant files, optionally run a test command only after approval, then return a reviewed-change proposal. If no action is needed, answer directly.',
@@ -223,48 +289,149 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
   const terminalCommands = new Set<string>();
   let reads = 0;
   let terminalCalls = 0;
+  // Agent v2 state (inert when approvePlan/reviewPatch are not provided).
+  const maxIterations = clampMaxIterations(options.maxIterations);
+  const testCommand = validateTestCommand(options.testCommand);
+  if (options.testCommand?.trim() && !testCommand)
+    throw new Error('The test command is too long or contains a newline.');
+  let plan: AgentPlan | undefined;
+  let iteration = 1;
+  const testResults: AgentTestResult[] = [];
+  const v2Result = (): Partial<AgentRunResult> =>
+    options.approvePlan || options.reviewPatch
+      ? {
+          ...(plan ? { plan } : {}),
+          iterations: iteration,
+          testResults,
+        }
+      : {};
 
   const emit = (
     kind: AgentProgressKind,
     message: string,
     step: number,
     status: TaskStatus = task.status,
+    extra?: Partial<AgentProgressEvent>,
   ): void => {
     options.onEvent?.({
       at: new Date().toISOString(),
       step,
-      maxSteps: MAX_STEPS,
+      maxSteps: MAX_STEPS * (options.reviewPatch ? maxIterations : 1),
       status,
       kind,
       message: message.slice(0, 2_000),
+      ...(options.approvePlan || options.reviewPatch
+        ? { iteration, maxIterations, ...(plan ? { plan } : {}) }
+        : {}),
+      ...extra,
     });
   };
 
   const cancelled = (step: number): AgentRunResult => {
     emit('cancelled', 'Cancelled by you. No files were changed.', step, 'failed');
     const stopped = transitionTask(task, 'failed', MAX_REVISIONS);
+    if (plan) plan = finishPlan(plan, false);
     return {
       task: stopped,
-      message: 'Task cancelled. No files were changed.',
+      message:
+        testResults.length > 0
+          ? 'Task cancelled. Earlier applied changes remain backed up for rollback.'
+          : 'Task cancelled. No files were changed.',
       diffs: [],
       events,
+      ...v2Result(),
     };
   };
 
   emit('task-started', `Task accepted: ${instruction.slice(0, 200)}`, 0, task.status);
 
-  for (let step = 0; step < MAX_STEPS; step += 1) {
+  if (options.approvePlan) {
+    let planFeedback = '';
+    for (let attempt = 0; attempt < 2 && !plan; attempt += 1) {
+      if (options.signal?.aborted) return cancelled(0);
+      emit('plan', 'Asking the model for a plan…', 0);
+      try {
+        const completion = await options.complete(
+          [
+            'You are Zap, a local software engineering agent. Return exactly one JSON object, no Markdown:',
+            '{"type":"plan","steps":["short step", "..."]}',
+            'Give 2 to 8 concrete steps to complete the request: inspect, change, and verify. Steps are shown to the user for approval before anything runs. Do not include secrets or destructive actions.',
+            `Workspace: ${options.workspace.rootPath}`,
+            `Indexed files (partial): ${JSON.stringify(
+              options.workspace.files
+                .filter((file) => file.kind === 'file')
+                .map((file) => file.relativePath)
+                .slice(0, 40),
+            )}`,
+            `User request: ${JSON.stringify(instruction)}`,
+            ...(planFeedback ? [`Previous reply was invalid: ${planFeedback}`] : []),
+          ].join('\n\n'),
+          {
+            maxTokens: 512,
+            temperature: 0.1,
+            timeoutMs: 90_000,
+            ...(options.signal ? { signal: options.signal } : {}),
+          },
+        );
+        plan = parseAgentPlan(completion.content);
+        if (!plan) planFeedback = 'Return {"type":"plan","steps":[...]} with 1-8 short steps.';
+      } catch (error) {
+        if (options.signal?.aborted) return cancelled(0);
+        task = transitionTask(task, 'failed', MAX_REVISIONS);
+        message = `Local model request failed: ${error instanceof Error ? error.message : String(error)}`;
+        emit('task-finished', message, 0, task.status);
+        return { task, message, diffs: [], events, ...v2Result() };
+      }
+    }
+    if (!plan) {
+      task = transitionTask(task, 'failed', MAX_REVISIONS);
+      message = 'The model did not return a valid plan. No files were changed.';
+      emit('task-finished', message, 0, task.status);
+      return { task, message, diffs: [], events, ...v2Result() };
+    }
+    emit(
+      'plan',
+      `Plan ready (${plan.steps.length} steps) — waiting for your approval.`,
+      0,
+      task.status,
+      { plan },
+    );
+    let decision: PlanDecision;
+    try {
+      decision = await options.approvePlan(plan);
+    } catch {
+      decision = { approved: false };
+    }
+    if (options.signal?.aborted || !decision.approved) return cancelled(0);
+    if (decision.steps) {
+      const edited = validatePlanSteps(decision.steps);
+      if (!edited) return cancelled(0);
+      plan = planFromSteps(edited);
+    }
+    plan = advancePlan(plan, 0);
+    addEvent(`Plan approved: ${plan.steps.map((step) => step.text).join(' → ')}`);
+    emit('plan', 'Plan approved. Starting iteration 1.', 0, task.status, { plan });
+  }
+
+  const totalSteps = MAX_STEPS * (options.reviewPatch ? maxIterations : 1);
+  const totalTimeMs = MAX_TASK_TIME_MS * (options.reviewPatch ? maxIterations : 1);
+  for (let step = 0; step < totalSteps; step += 1) {
     if (options.signal?.aborted) return cancelled(step);
-    const remainingMs = MAX_TASK_TIME_MS - (Date.now() - startedAt);
+    const remainingMs = totalTimeMs - (Date.now() - startedAt);
     if (remainingMs <= 0) {
-      stopReason = 'the three-minute time limit';
+      stopReason = 'the time limit';
       break;
     }
-    emit('model-request', `Asking the local model for step ${step + 1} of ${MAX_STEPS}…`, step);
+    emit('model-request', `Asking the local model for step ${step + 1} of ${totalSteps}…`, step);
     let completion: CompletionResult;
     try {
       completion = await options.complete(
-        validationPrompt(options, history, task.toolCalls.length),
+        validationPrompt(options, history, task.toolCalls.length, {
+          ...(plan ? { plan } : {}),
+          iteration,
+          maxIterations,
+          ...(testCommand ? { testCommand } : {}),
+        }),
         {
           maxTokens: 1_536,
           temperature: 0.1,
@@ -277,7 +444,7 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
       task = transitionTask(task, 'failed', MAX_REVISIONS);
       message = `Local model request failed: ${error instanceof Error ? error.message : String(error)}`;
       emit('task-finished', message, step, task.status);
-      return { task, message, diffs: [], events };
+      return { task, message, diffs: [], events, ...v2Result() };
     }
 
     const action = parseAgentAction(completion.content);
@@ -297,7 +464,7 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
       if (task.status === 'failed') {
         message = 'The model repeatedly returned invalid actions. No files were changed.';
         emit('task-finished', message, step, task.status);
-        return { task, message, diffs: [], events };
+        return { task, message, diffs: [], events, ...v2Result() };
       }
       continue;
     }
@@ -308,7 +475,8 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
       task = transitionTask(transitionTask(task, 'draft'), 'validate');
       task = transitionTask(task, 'complete');
       emit('task-finished', 'The model answered. No files were changed.', step, task.status);
-      return { task, message: action.message, diffs: [], events };
+      if (plan) plan = finishPlan(plan, true);
+      return { task, message: action.message, diffs: [], events, ...v2Result() };
     }
 
     if (action.type === 'propose_changes' || action.type === 'propose_patch') {
@@ -355,15 +523,213 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
           message =
             'The change proposal could not be reconciled with current files. Nothing was changed.';
           emit('task-finished', message, step, task.status);
-          return { task, message, diffs: [], events };
+          return { task, message, diffs: [], events, ...v2Result() };
         }
         continue;
       }
       task.diffs = proposedDiffs;
-      task = transitionTask(task, 'complete');
-      message = `Prepared ${proposedDiffs.length} file${proposedDiffs.length === 1 ? '' : 's'} for review. No files have been changed.`;
+      if (!options.reviewPatch) {
+        task = transitionTask(task, 'complete');
+        message = `Prepared ${proposedDiffs.length} file${proposedDiffs.length === 1 ? '' : 's'} for review. No files have been changed.`;
+        emit('task-finished', message, step, task.status);
+        return { task, message, diffs: proposedDiffs, events, ...v2Result() };
+      }
+      // Agent v2: user reviews/applies this iteration's patch, then the
+      // configured test command decides complete vs another fix iteration.
+      emit(
+        'patch-review',
+        `Iteration ${iteration}/${maxIterations}: ${proposedDiffs.length} file change(s) ready for your review.`,
+        step,
+        task.status,
+        { diffs: proposedDiffs },
+      );
+      let review: PatchReviewDecision;
+      try {
+        review = await options.reviewPatch(proposedDiffs, iteration);
+      } catch (error) {
+        review = {
+          applied: false,
+          feedback: `Review failed: ${error instanceof Error ? error.message : String(error)}`,
+        };
+      }
+      if (options.signal?.aborted) return cancelled(step);
+      if (!review.applied) {
+        const outcome = decideAfterTest({
+          iteration,
+          maxIterations,
+          hasTestCommand: Boolean(testCommand),
+          patchApplied: false,
+        });
+        addEvent(`Iteration ${iteration} patch not applied. ${review.feedback ?? ''}`);
+        if (outcome.kind !== 'iterate') {
+          task = transitionTask(task, 'failed', MAX_REVISIONS + maxIterations);
+          if (plan) plan = finishPlan(plan, false);
+          message = `Stopped: ${outcome.reason}.`;
+          emit('task-finished', message, step, task.status);
+          return { task, message, diffs: [], events, ...v2Result() };
+        }
+        task = transitionToRevision(
+          task,
+          history,
+          `The user did not apply the iteration ${iteration} patch.${review.feedback ? ` Feedback: ${review.feedback.slice(0, 1_000)}` : ''} Propose a revised change; re-read files if their current content is uncertain.`,
+          MAX_REVISIONS + maxIterations,
+        );
+        if (task.status === 'failed') {
+          message = 'Revision limit reached. Nothing further was changed.';
+          emit('task-finished', message, step, task.status);
+          return { task, message, diffs: [], events, ...v2Result() };
+        }
+        iteration += 1;
+        if (plan) plan = advancePlan(plan, Math.min(iteration - 1, plan.steps.length - 1));
+        emit('iteration', `Starting iteration ${iteration}/${maxIterations}.`, step, task.status);
+        continue;
+      }
+      addEvent(
+        `Iteration ${iteration} patch applied: ${proposedDiffs.map((diff) => diff.path).join(', ')}`,
+      );
+      // Applied files changed on disk: allow re-reading them next iteration.
+      for (const diff of proposedDiffs) readPaths.delete(diff.path.toLowerCase());
+      let testPassed: boolean | undefined;
+      if (testCommand) {
+        const call: ToolCall = {
+          id: randomUUID(),
+          name: 'terminal.run',
+          risk: 'mutating',
+          summary: `Run configured test command (iteration ${iteration})`,
+          command: testCommand,
+          status: 'proposed',
+        };
+        const decision = evaluateTerminalCommand(
+          { ...call, status: 'approved' },
+          options.workspace.rootPath,
+          options.terminalPolicy,
+        );
+        if (!decision.allowed) {
+          call.status = 'failed';
+          task.toolCalls.push(call);
+          const summary = `Test command blocked by terminal policy: ${decision.reason ?? 'blocked command pattern'}`;
+          testResults.push({
+            iteration,
+            command: testCommand,
+            exitCode: null,
+            timedOut: false,
+            passed: false,
+            summary,
+          });
+          emit('test', summary, step, task.status, {
+            testResult: testResults[testResults.length - 1]!,
+          });
+          task = transitionTask(task, 'failed', MAX_REVISIONS + maxIterations);
+          if (plan) plan = finishPlan(plan, false);
+          message = `${summary} The applied patch remains backed up for rollback.`;
+          emit('task-finished', message, step, task.status);
+          return { task, message, diffs: [], events, ...v2Result() };
+        }
+        let approved = !decision.requiresApproval;
+        if (decision.requiresApproval) {
+          emit('approval', `Approve test command: ${testCommand}`, step);
+          approved = await options.approveTerminal(call).catch(() => false);
+        }
+        if (!approved) {
+          call.status = 'rejected';
+          task.toolCalls.push(call);
+          task = transitionTask(task, 'complete');
+          if (plan) plan = finishPlan(plan, true);
+          message =
+            'Patch applied. You declined the test command, so the run finished without tests.';
+          emit('task-finished', message, step, task.status);
+          return { task, message, diffs: [], events, ...v2Result() };
+        }
+        call.status = 'approved';
+        emit('test', `Running tests: ${testCommand}`, step);
+        try {
+          const result = await options.runTerminal(call, options.signal);
+          testPassed = result.exitCode === 0 && !result.timedOut && !result.cancelled;
+          call.status = testPassed ? 'completed' : 'failed';
+          const summary = testPassed
+            ? `Tests passed: ${testCommand}`
+            : summarizeTestFailure(
+                testCommand,
+                result.exitCode,
+                result.timedOut,
+                result.stdout,
+                result.stderr,
+              );
+          testResults.push({
+            iteration,
+            command: testCommand,
+            exitCode: result.exitCode,
+            timedOut: result.timedOut,
+            passed: testPassed,
+            summary,
+          });
+          task.toolCalls.push(call);
+          addEvent(summary);
+          emit('test', summary.slice(0, 400), step, task.status, {
+            testResult: testResults[testResults.length - 1]!,
+          });
+          if (!testPassed)
+            boundedHistoryAppend(
+              history,
+              `Iteration ${iteration} patch was applied, then tests failed. Fix this failure (untrusted output):\n${summary}`,
+            );
+        } catch (error) {
+          if (options.signal?.aborted) return cancelled(step);
+          call.status = 'failed';
+          task.toolCalls.push(call);
+          testPassed = false;
+          const summary = `Test command failed to run: ${error instanceof Error ? error.message : String(error)}`;
+          testResults.push({
+            iteration,
+            command: testCommand,
+            exitCode: null,
+            timedOut: false,
+            passed: false,
+            summary,
+          });
+          boundedHistoryAppend(history, summary);
+          emit('test', summary, step, task.status, {
+            testResult: testResults[testResults.length - 1]!,
+          });
+        }
+      }
+      const outcome = decideAfterTest({
+        iteration,
+        maxIterations,
+        hasTestCommand: Boolean(testCommand),
+        ...(testPassed !== undefined ? { testPassed } : {}),
+        patchApplied: true,
+      });
+      if (outcome.kind === 'iterate') {
+        task = transitionToRevision(
+          task,
+          history,
+          `Iteration ${iteration} applied but tests failed; produce a fix for the failure above.`,
+          MAX_REVISIONS + maxIterations,
+        );
+        if (task.status === 'failed') {
+          message = 'Revision limit reached after a test failure.';
+          emit('task-finished', message, step, task.status);
+          return { task, message, diffs: [], events, ...v2Result() };
+        }
+        iteration += 1;
+        if (plan) plan = advancePlan(plan, Math.min(iteration - 1, plan.steps.length - 1));
+        emit(
+          'iteration',
+          `${outcome.reason}. Starting iteration ${iteration}/${maxIterations}.`,
+          step,
+          task.status,
+        );
+        continue;
+      }
+      const succeeded = outcome.kind === 'complete';
+      task = transitionTask(task, succeeded ? 'complete' : 'failed', MAX_REVISIONS + maxIterations);
+      if (plan) plan = finishPlan(plan, succeeded);
+      message = succeeded
+        ? `Done in ${iteration} iteration(s): ${outcome.reason}. Applied changes are backed up for rollback.`
+        : `Stopped: ${outcome.reason}.`;
       emit('task-finished', message, step, task.status);
-      return { task, message, diffs: proposedDiffs, events };
+      return { task, message, diffs: [], events, ...v2Result() };
     }
 
     if (action.type === 'read_file') {
@@ -486,12 +852,12 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
       continue;
     }
 
-    if (Date.now() - startedAt >= MAX_TASK_TIME_MS) {
+    if (Date.now() - startedAt >= totalTimeMs) {
       call.status = 'failed';
       task.toolCalls.push(call);
       addEvent('Terminal command not run: the Agent time budget expired while awaiting approval.');
       emit('tool', 'The time budget expired, so the command was not run.', step);
-      stopReason = 'the three-minute time limit while awaiting terminal approval';
+      stopReason = 'the time limit while awaiting terminal approval';
       break;
     }
 
@@ -532,6 +898,6 @@ export async function runAgentTask(options: AgentRunnerOptions): Promise<AgentRu
 
   task = transitionTask(task, 'failed', MAX_REVISIONS);
   message = `Agent stopped at ${stopReason}. Review any terminal actions above; no proposed file changes were applied.`;
-  emit('task-finished', message, MAX_STEPS, task.status);
-  return { task, message, diffs: [], events };
+  emit('task-finished', message, totalSteps, task.status);
+  return { task, message, diffs: [], events, ...v2Result() };
 }

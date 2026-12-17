@@ -32,6 +32,10 @@ export interface AppSettings {
   provider?: ProviderSettings;
   /** llama-server Zap installed (or the user picked) for the local runtime. */
   llamaServerPath?: string;
+  /** Agent v2 test command run after each applied patch (optional). */
+  agentTestCommand?: string;
+  /** Agent v2 fix-loop cap, 1-5, default 3. */
+  agentMaxIterations?: number;
 }
 
 export const DEFAULT_TERMINAL_POLICY: TerminalPolicy = {
@@ -97,6 +101,17 @@ export function sanitizeSettingsPatch(patch: Partial<AppSettings>): Partial<AppS
     const provider = normalizeProvider(patch.provider);
     if (provider) result.provider = provider;
   }
+  if (patch.agentTestCommand !== undefined) {
+    const command = String(patch.agentTestCommand ?? '').trim();
+    if (command.length > 500 || /[\r\n\0]/.test(command))
+      throw new Error('Test command must be one line of at most 500 characters.');
+    result.agentTestCommand = command;
+  }
+  if (patch.agentMaxIterations !== undefined) {
+    const limit = Number(patch.agentMaxIterations);
+    if (!Number.isFinite(limit)) throw new Error('Max iterations must be a number.');
+    result.agentMaxIterations = Math.max(1, Math.min(5, Math.floor(limit)));
+  }
   if (patch.workspaceDirectory !== undefined) {
     const directory = String(patch.workspaceDirectory ?? '').trim();
     if (directory === '') delete result.workspaceDirectory;
@@ -137,6 +152,15 @@ export async function loadSettings(
     if (provider) settings.provider = provider;
     if (typeof raw.llamaServerPath === 'string' && raw.llamaServerPath.trim())
       settings.llamaServerPath = raw.llamaServerPath;
+    if (
+      typeof raw.agentTestCommand === 'string' &&
+      raw.agentTestCommand.trim() &&
+      raw.agentTestCommand.length <= 500 &&
+      !/[\r\n\0]/.test(raw.agentTestCommand)
+    )
+      settings.agentTestCommand = raw.agentTestCommand.trim();
+    if (typeof raw.agentMaxIterations === 'number' && Number.isFinite(raw.agentMaxIterations))
+      settings.agentMaxIterations = Math.max(1, Math.min(5, Math.floor(raw.agentMaxIterations)));
     return settings;
   } catch {
     return { ...defaults };
