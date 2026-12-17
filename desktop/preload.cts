@@ -14,6 +14,7 @@ import type { GitSnapshot, GitFileDiff } from '../src/git.js';
 import type { WorkspaceConfig } from '../src/workspace.js';
 import type { TerminalResult } from '../src/tools.js';
 import type { SetupProgress, SetupState } from '../src/setup.js';
+import type { ContextPreview } from '../src/repoMap.js';
 
 const zap = {
   listModels: (): Promise<{ models: ModelDescriptor[]; state: ModelManagerState }> =>
@@ -63,6 +64,13 @@ const zap = {
     truncated: boolean;
   }> => ipcRenderer.invoke('search:run', rootPath, query, options),
   cancelSearch: (): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('search:cancel'),
+  previewContext: (
+    rootPath: string,
+    prompt: string,
+    selectedPath?: string,
+    excludePaths?: string[],
+  ): Promise<ContextPreview> =>
+    ipcRenderer.invoke('context:preview', rootPath, prompt, selectedPath, excludePaths),
   gitStatus: (rootPath: string): Promise<GitSnapshot> => ipcRenderer.invoke('git:status', rootPath),
   gitDiff: (rootPath: string, filePath: string): Promise<GitFileDiff | undefined> =>
     ipcRenderer.invoke('git:diff', rootPath, filePath),

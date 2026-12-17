@@ -8,6 +8,7 @@ import type { GitFileDiff, GitSnapshot } from '../git.js';
 import type { WorkspaceConfig } from '../workspace.js';
 import type { TerminalResult } from '../tools.js';
 import type { SetupProgress, SetupState } from '../setup.js';
+import type { ContextPreview } from '../repoMap.js';
 
 export interface SearchOutcome {
   query: string;
@@ -45,6 +46,12 @@ declare global {
         options?: SearchOptions,
       ): Promise<SearchOutcome>;
       cancelSearch(): Promise<{ cancelled: boolean }>;
+      previewContext(
+        rootPath: string,
+        prompt: string,
+        selectedPath?: string,
+        excludePaths?: string[],
+      ): Promise<ContextPreview>;
       gitStatus(rootPath: string): Promise<GitSnapshot>;
       gitDiff(rootPath: string, filePath: string): Promise<GitFileDiff | undefined>;
       applyPatches(rootPath: string, diffs: FileDiff[]): Promise<PatchApplyResult>;

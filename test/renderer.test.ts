@@ -39,6 +39,7 @@ test('renders the whole IDE shell in preview mode', () => {
   assert.match(markup, /EXPLORER/);
   assert.match(markup, /atlas-dashboard/);
   assert.match(markup, /Context ready/);
+  assert.match(markup, /Smart context/);
   assert.match(markup, /Terminal ready/);
 });
 

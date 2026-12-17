@@ -106,3 +106,15 @@
 - [x] Settings one-click setup panel wiring runtime install, catalog download/resume, progress, and cancellation through the preload bridge.
 
 > A catalog entry is not a compatibility test. The Phase 2 item "Test with Llama, DeepSeek, and Qwen-compatible GGUF models" stays open until real files from each family have produced completions through llama-server (see docs/llama-runtime.md). Guided install picks CPU builds on purpose; GPU builds remain a manual choice.
+
+## Phase 9 — Repo map / smart context
+
+- [x] Symbol extraction (functions, methods, classes, interfaces, types, constants, modules, with line numbers) and import extraction for TypeScript/JavaScript, Python, Go, Rust, Java/C#, C/C++, PHP, Ruby, and Dart. Line/regex based, no parser dependency; limits documented in `docs/smart-context.md`.
+- [x] BM25 ranking over weighted path, symbol, import, and content tokens (camelCase/snake_case/path tokenization), with deterministic boosts for the selected file's imports/importers, same-folder matches, and test files when the request asks for tests.
+- [x] Smart context selection: selected file first, related files within the token budget and file cap, repo-map summary (top symbols per file) included in Ask, Build, and Agent prompts instead of a plain file list.
+- [x] Smart context panel: auto-selected files with score, matched terms/symbols, and reason; a file can be removed before sending and restored afterwards.
+- [x] Cached repo index per workspace, invalidated when any indexed file's size/mtime changes or files are added/removed; bounded reads (entry limit, 256 KB per file, 32 MB total, oversized files indexed by path only). Protected paths (secrets, credentials, dependencies, build output, project config) and binary files are never indexed.
+- [x] Benchmark entries for repo index build and smart-context query (`npm run benchmark`), plus a generated 500-file index+query test.
+- [x] CI-on-push workflow prepared (`.github/workflows/ci.yml`: format, type-check, test, build on Ubuntu + Windows for pushes to main and pull requests). Workflow files must be uploaded through the GitHub web UI; the connector route returns 403 for workflow paths.
+
+> Ranking is lexical (BM25), not semantic — there are no embeddings and no network calls. Whether smart context improves real model answers has not been measured yet; fixture tests prove deterministic selection only. The Phase 2 real-GGUF compatibility matrix item stays open.

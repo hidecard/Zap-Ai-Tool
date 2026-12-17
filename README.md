@@ -21,6 +21,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 - Full-text project search with match-case and regex options, grouped results, and click-to-jump line navigation.
 - Git integration in Source Control: working-tree status from `git status --porcelain` plus a read-only HEAD-versus-disk diff per file.
 - Ask mode sends the selected file content to the local model; Build mode includes the selected file plus a few relevant files, then can draft a bounded multi-file change or new file.
+- Smart context: a cached repo index (symbols + imports per file) ranks files for each prompt with BM25 over path, symbol, import, and content tokens, plus import-graph and test-intent boosts. The Smart context panel shows which files will be sent, their score, and why they matched, and lets you remove a file before sending. Ask, Build, and Agent all receive a compact repo map of the top-ranked files. Protected paths (secrets, credentials, dependencies, build output) are never indexed. See [`docs/smart-context.md`](./docs/smart-context.md).
 - Agent mode uses a bounded task loop with structured model actions, up to four protected workspace-file reads, at most two terminal command proposals (each shown in a native approval dialog), up to eight reviewed file changes, three self-correction attempts, and a three-minute execution budget. A command is not run if the budget expires while its approval dialog is waiting.
 - The Agent streams typed progress events (step, tool call, approval prompt, revision, cancellation) to the panel and Output log, and the user can **Stop** an in-flight task; cancellation aborts the model request, any running command, and the task loop.
 - Review dialog shows a side-by-side line diff with selectable hunks. Only the files and hunks you keep are narrowed into the patch that is applied.
@@ -73,7 +74,7 @@ Want a hosted or remote model instead? Open **Settings → Model provider → Ho
 
 Tighten the terminal with **Settings → Terminal policy**: keep `Ask before every command`, or switch to `Only allow listed commands` and list prefixes such as `npm test` or `git`. Allow-listed Agent commands can run without a prompt if you also tick that box.
 
-`npm run benchmark` reports model discovery, workspace indexing, line-diff, and patch round-trip timings on a generated fixture project. Add `LLAMA_SERVER_PATH` and `GGUF_MODEL_PATH` to also measure `llama-server` load time and a real completion.
+`npm run benchmark` reports model discovery, workspace indexing, repo index build, smart-context query, line-diff, and patch round-trip timings on a generated fixture project. Add `LLAMA_SERVER_PATH` and `GGUF_MODEL_PATH` to also measure `llama-server` load time and a real completion.
 
 The desktop runtime launches a compatible `llama-server` binary for the selected GGUF model, waits for `GET /health`, and sends completions to `POST /completion`. The easiest path is **Settings → One-click setup**: install the official llama.cpp CPU build, then download the recommended catalog model for your RAM. Manual installs still work — put `llama-server` on `PATH` or set `LLAMA_SERVER_PATH` (and optionally `LLAMA_GPU_LAYERS`) before starting the app. Catalog downloads resume after cancellation, verify the source SHA-256 where one is published, and always validate the GGUF header before the model becomes selectable.
 

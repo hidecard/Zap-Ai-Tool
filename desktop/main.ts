@@ -33,6 +33,8 @@ import {
   saveSettings,
   type AppSettings,
 } from '../src/settings.js';
+import { getRepoIndex } from '../src/repoIndex.js';
+import { selectContext, type ContextPreview } from '../src/repoMap.js';
 
 const distributionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const projectDirectory = fileURLToPath(new URL('../..', import.meta.url));
@@ -108,6 +110,33 @@ async function loadWorkspaceContext(rootPath: string) {
   return context;
 }
 
+/**
+ * Smart-context preview: ranks workspace files for a prompt with the cached
+ * repo index. Used by the renderer before sending and by Agent tasks.
+ */
+async function previewContext(
+  rootPath: string,
+  prompt: string,
+  selectedPath?: string,
+  excludePaths?: string[],
+): Promise<ContextPreview> {
+  const files =
+    activeWorkspace?.rootPath === rootPath
+      ? activeWorkspace.files
+      : (
+          await buildWorkspaceContext(rootPath, {
+            ...(await loadWorkspaceOptions(rootPath)),
+            maxFiles: appSettings.maxContextFiles,
+          })
+        ).files;
+  const built = await getRepoIndex(rootPath, files, { maxFiles: appSettings.maxContextFiles });
+  const selection = selectContext(built.index, prompt.slice(0, 2_000), {
+    ...(selectedPath ? { selectedPath } : {}),
+    excludePaths: (excludePaths ?? []).filter((path) => typeof path === 'string').slice(0, 50),
+  });
+  return { ...selection, cacheHit: built.cacheHit, truncated: built.truncated };
+}
+
 async function persistSettings(next: AppSettings): Promise<AppSettings> {
   appSettings = next;
   modelsDirectory = next.modelsDirectory;
@@ -171,9 +200,16 @@ ipcMain.handle('agent:run', async (event, rootPath: string, instruction: string)
     const ensureWorkspaceActive = (): void => {
       assertActiveWorkspace(rootPath, 'This agent task');
     };
+    const contextSelection = await previewContext(rootPath, instruction).catch(() => undefined);
     const result = await runAgentTask({
       workspace,
       instruction,
+      ...(contextSelection
+        ? {
+            repoMap: contextSelection.repoMap,
+            relevantPaths: contextSelection.files.map((file) => file.path),
+          }
+        : {}),
       signal: controller.signal,
       onEvent: (progress: AgentProgressEvent) => {
         if (!sender.isDestroyed()) sender.send('agent:progress', progress);
@@ -311,6 +347,20 @@ ipcMain.handle(
     } finally {
       if (searchControllers.get(senderId) === controller) searchControllers.delete(senderId);
     }
+  },
+);
+
+ipcMain.handle(
+  'context:preview',
+  async (
+    _event,
+    rootPath: string,
+    prompt: string,
+    selectedPath?: string,
+    excludePaths?: string[],
+  ) => {
+    assertActiveWorkspace(rootPath, 'Context preview');
+    return previewContext(rootPath, prompt ?? '', selectedPath, excludePaths);
   },
 );
 

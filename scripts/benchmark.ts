@@ -14,6 +14,8 @@ import { describeModel, discoverModels } from '../src/modelDiscovery.js';
 import { LlamaServerRuntime } from '../src/llamaRuntime.js';
 import { applyFileDiffs, rollbackFileDiffs } from '../src/patches.js';
 import { buildWorkspaceContext } from '../src/workspace.js';
+import { getRepoIndex, invalidateRepoIndex } from '../src/repoIndex.js';
+import { selectContext } from '../src/repoMap.js';
 
 interface Measurement {
   name: string;
@@ -99,6 +101,24 @@ async function main(): Promise<void> {
     await measure('workspace context', 'index the fixture project', async () => {
       const context = await buildWorkspaceContext(root);
       return `${context.files.filter((file) => file.kind === 'file').length} files, ~${context.estimatedTokens.toLocaleString()} tokens, ${fileCount} dirs`;
+    }),
+  );
+
+  const context = await buildWorkspaceContext(root);
+  invalidateRepoIndex(root);
+  measurements.push(
+    await measure('repo index build', 'symbols + BM25 over the fixture project', async () => {
+      const built = await getRepoIndex(root, context.files);
+      return `${built.index.files.length} files indexed, ${built.filesRead} read, cacheHit=${built.cacheHit}`;
+    }),
+  );
+  measurements.push(
+    await measure('smart context query', 'rank files for a prompt (cached index)', async () => {
+      const built = await getRepoIndex(root, context.files);
+      const selection = selectContext(built.index, 'explain value12 and value13', {
+        selectedPath: 'src/module-0/file-0.ts',
+      });
+      return `${selection.files.length} files selected, top=${selection.files[1]?.path ?? 'none'}, cacheHit=${built.cacheHit}`;
     }),
   );
 

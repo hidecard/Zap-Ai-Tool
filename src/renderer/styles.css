@@ -1780,3 +1780,93 @@ button {
   background: #7fd6b2;
   transition: width 0.2s ease;
 }
+
+/* Smart context: ranked files that will be sent with the next prompt */
+.smart-context {
+  margin: 0 16px 12px;
+  padding: 10px 12px;
+  border: 1px solid #2b4a63;
+  border-radius: 8px;
+  background: #0f1e30;
+}
+.smart-context-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.smart-context-head strong {
+  color: #dce8f6;
+  font-size: 11px;
+}
+.smart-context-head small,
+.smart-context-empty {
+  color: #83a0bb;
+  font:
+    9px 'DM Mono',
+    monospace;
+}
+.smart-context ul {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 168px;
+  overflow: auto;
+}
+.smart-context-file {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.smart-context-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #b9cde3;
+  font:
+    10px 'DM Mono',
+    monospace;
+}
+.smart-context-score {
+  color: #a8e6cf;
+  font:
+    9px 'DM Mono',
+    monospace;
+}
+.smart-context-file button {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid #34536e;
+  border-radius: 5px;
+  background: #172d42;
+  color: #9fc3e6;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+}
+.smart-context li small {
+  display: block;
+  margin-top: 2px;
+  color: #6f8dab;
+  font-size: 9.5px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.smart-context-reset {
+  margin-top: 8px;
+  padding: 3px 8px;
+  border: 1px solid #34536e;
+  border-radius: 6px;
+  background: #172d42;
+  color: #9fc3e6;
+  font-size: 10px;
+  cursor: pointer;
+}

@@ -21,3 +21,5 @@ export * from './modelCatalog.js';
 export * from './download.js';
 export * from './runtimeSetup.js';
 export * from './setup.js';
+export * from './repoMap.js';
+export * from './repoIndex.js';

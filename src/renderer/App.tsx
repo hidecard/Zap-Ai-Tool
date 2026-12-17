@@ -14,6 +14,7 @@ import { createReviewSelections, narrowReviewedDiffs } from '../review.js';
 import type { AgentProgressEvent } from '../agentRunner.js';
 import type { AppSettings } from '../settings.js';
 import type { WorkspaceConfig } from '../workspace.js';
+import { buildRepoIndex, selectContext, type ContextPreview } from '../repoMap.js';
 import { Editor } from './components/Editor.js';
 import { ReviewDialog, type ReviewSelections } from './components/ReviewDialog.js';
 import { SearchPanel } from './components/SearchPanel.js';
@@ -243,6 +244,8 @@ export function App(): ReactElement {
   const [changeHistory, setChangeHistory] = useState<{ backupId: string; files: string[] }[]>([]);
   const [lastBuildRequest, setLastBuildRequest] = useState('');
   const [lastDraftMode, setLastDraftMode] = useState<'build' | 'agent'>('build');
+  const [contextPreview, setContextPreview] = useState<ContextPreview | null>(null);
+  const [excludedContextPaths, setExcludedContextPaths] = useState<string[]>([]);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
   const [newFileBusy, setNewFileBusy] = useState(false);
@@ -298,6 +301,51 @@ export function App(): ReactElement {
     });
     return unsubscribe;
   }, [previewMode]);
+
+  // A new project or selected file starts with a clean exclusion list.
+  useEffect(() => {
+    setExcludedContextPaths([]);
+  }, [workspace?.rootPath, activeFile]);
+
+  // Smart-context preview: rank files for the current prompt (debounced).
+  useEffect(() => {
+    if (!workspace) {
+      setContextPreview(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      if (previewMode) {
+        const index = buildRepoIndex(
+          workspace.files
+            .filter((file) => file.kind === 'file')
+            .map((file) => ({ path: file.relativePath, sizeBytes: file.sizeBytes })),
+        );
+        if (!cancelled)
+          setContextPreview({
+            ...selectContext(index, prompt, {
+              ...(activeFile ? { selectedPath: activeFile } : {}),
+              excludePaths: excludedContextPaths,
+            }),
+            cacheHit: true,
+            truncated: false,
+          });
+        return;
+      }
+      void window.zap
+        .previewContext(workspace.rootPath, prompt, activeFile || undefined, excludedContextPaths)
+        .then((preview) => {
+          if (!cancelled) setContextPreview(preview);
+        })
+        .catch(() => {
+          if (!cancelled) setContextPreview(null);
+        });
+    }, 350);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [workspace, prompt, activeFile, excludedContextPaths, previewMode]);
 
   useEffect(() => {
     if (!workspace || !activeFile) {
@@ -611,11 +659,30 @@ export function App(): ReactElement {
           workspace && activePath
             ? await window.zap.readWorkspaceFile(workspace.rootPath, activePath)
             : undefined;
+        // Smart context: re-rank at send time so exclusions and the final
+        // prompt text are honoured; fall back to the path heuristic on error.
+        const selection =
+          workspace && !previewMode
+            ? await window.zap
+                .previewContext(
+                  workspace.rootPath,
+                  request,
+                  activePath || undefined,
+                  excludedContextPaths,
+                )
+                .catch(() => null)
+            : null;
+        if (selection) setContextPreview(selection);
+        const relatedPaths = selection
+          ? selection.files.map((file) => file.path).filter((path) => path !== activePath)
+          : workspace
+            ? relatedFilePaths(workspace, activePath, request)
+            : [];
         const buildContextFiles: { path: string; content: string }[] = [];
         if (agentMode === 'build' && workspace && currentFile !== undefined) {
           buildContextFiles.push({ path: activePath, content: currentFile });
           let relatedBytes = 0;
-          for (const path of relatedFilePaths(workspace, activePath, request)) {
+          for (const path of relatedPaths) {
             const content = await window.zap.readWorkspaceFile(workspace.rootPath, path);
             const size = new TextEncoder().encode(content).byteLength;
             if (size > 12_000 || relatedBytes + size > 24_000) continue;
@@ -623,14 +690,30 @@ export function App(): ReactElement {
             relatedBytes += size;
           }
         }
+        const askContextFiles: { path: string; content: string }[] = [];
+        if (agentMode === 'ask' && workspace) {
+          let relatedBytes = 0;
+          for (const path of relatedPaths) {
+            const content = await window.zap
+              .readWorkspaceFile(workspace.rootPath, path)
+              .catch(() => null);
+            if (content === null) continue;
+            const size = new TextEncoder().encode(content).byteLength;
+            if (size > 12_000 || relatedBytes + size > 12_000) continue;
+            askContextFiles.push({ path, content });
+            relatedBytes += size;
+          }
+        }
         const context = workspace
-          ? `Workspace: ${workspace.rootPath}\nIndexed files: ${workspace.files
-              .filter((file) => file.kind === 'file')
-              .slice(0, 80)
-              .map((file) => file.relativePath)
-              .join(
-                ', ',
-              )}${workspace.instructions ? `\nProject instructions (ZAP.md):\n${workspace.instructions}` : ''}`
+          ? `Workspace: ${workspace.rootPath}\n${
+              selection?.repoMap
+                ? `Repo map (most relevant files and their symbols):\n${selection.repoMap}`
+                : `Indexed files: ${workspace.files
+                    .filter((file) => file.kind === 'file')
+                    .slice(0, 80)
+                    .map((file) => file.relativePath)
+                    .join(', ')}`
+            }${workspace.instructions ? `\nProject instructions (ZAP.md):\n${workspace.instructions}` : ''}`
           : 'No workspace is open.';
         const instruction =
           agentMode === 'ask'
@@ -648,7 +731,13 @@ export function App(): ReactElement {
             currentFile === undefined || agentMode === 'build'
               ? ''
               : `\n\nSelected file (${activePath}) content:\n${currentFile}`
-          }${agentMode === 'build' ? `${buildContext}${validationContext}` : ''}\n\nUser request:\n${request}`,
+          }${agentMode === 'build' ? `${buildContext}${validationContext}` : ''}${
+            agentMode === 'ask'
+              ? askContextFiles
+                  .map((file) => `\n\nRelated file (${file.path}) content:\n${file.content}`)
+                  .join('')
+              : ''
+          }\n\nUser request:\n${request}`,
           { maxTokens: agentMode === 'build' ? 4096 : 2048, temperature: 0.2 },
         );
         setAgentResponse(result.content.trim());
@@ -1323,6 +1412,66 @@ export function App(): ReactElement {
               </small>
             </div>
           </div>
+          {workspace && (
+            <div className="smart-context" aria-live="polite">
+              <div className="smart-context-head">
+                <strong>Smart context</strong>
+                <small>
+                  {contextPreview
+                    ? `${contextPreview.indexedFiles} indexed · ~${contextPreview.estimatedTokens.toLocaleString()} tokens`
+                    : 'ranking files…'}
+                </small>
+              </div>
+              {contextPreview && contextPreview.files.length > 0 ? (
+                <ul>
+                  {contextPreview.files.map((file) => (
+                    <li key={file.path}>
+                      <div className="smart-context-file">
+                        <span className="smart-context-path" title={file.path}>
+                          {file.path}
+                        </span>
+                        <span className="smart-context-score">
+                          {file.reason === 'selected file' ? 'selected' : file.score.toFixed(1)}
+                        </span>
+                        {file.reason !== 'selected file' && (
+                          <button
+                            type="button"
+                            aria-label={`Remove ${file.path} from context`}
+                            title="Remove from context"
+                            onClick={() =>
+                              setExcludedContextPaths((paths) => [...paths, file.path])
+                            }
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                      <small>
+                        {file.reason}
+                        {file.matchedSymbols.length > 0
+                          ? ` · symbols: ${file.matchedSymbols.join(', ')}`
+                          : ''}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <small className="smart-context-empty">
+                  Type a request and Zap will rank the most relevant files here.
+                </small>
+              )}
+              {excludedContextPaths.length > 0 && (
+                <button
+                  type="button"
+                  className="smart-context-reset"
+                  onClick={() => setExcludedContextPaths([])}
+                >
+                  Restore {excludedContextPaths.length} removed file
+                  {excludedContextPaths.length === 1 ? '' : 's'}
+                </button>
+              )}
+            </div>
+          )}
           <div className="agent-message">
             <span className="agent-avatar">Z</span>
             <div>
