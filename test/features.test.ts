@@ -8,7 +8,12 @@ import type { AgentProgressEvent } from '../src/agentRunner.js';
 import { runAgentTask, type AgentRunnerOptions } from '../src/agentRunner.js';
 import type { FileDiff } from '../src/domain.js';
 import { applySelectedHunks, diffLines } from '../src/diff.js';
-import { normalizeWorkspacePath, readGitFileDiff, readGitStatus } from '../src/git.js';
+import {
+  headPathSpec,
+  normalizeWorkspacePath,
+  readGitFileDiff,
+  readGitStatus,
+} from '../src/git.js';
 import { HostedChatRuntime } from '../src/hostedRuntime.js';
 import { evaluateTerminalCommand, matchesCommandAllowList } from '../src/permissions.js';
 import {
@@ -475,6 +480,15 @@ test('git paths normalize across windows slash and casing spellings', () => {
     undefined,
   );
   assert.equal(normalizeWorkspacePath('/repo', '/repo/app', 'app/a.ts', 'linux'), 'a.ts');
+  // HEAD content is addressed relative to the workspace, never relativized
+  // against the canonical root (8.3 short names would yield ../../ paths).
+  assert.equal(headPathSpec('tracked.ts'), 'HEAD:./tracked.ts');
+  assert.equal(headPathSpec('src\\nested\\file.ts'), 'HEAD:./src/nested/file.ts');
+  assert.equal(headPathSpec('../outside.ts'), undefined);
+  assert.equal(headPathSpec('src/../../outside.ts'), undefined);
+  assert.equal(headPathSpec('/absolute.ts'), undefined);
+  assert.equal(headPathSpec('C:\\absolute.ts'), undefined);
+  assert.equal(headPathSpec(''), undefined);
 });
 
 test('validates and clamps settings patches', () => {
@@ -512,14 +526,18 @@ test('reads git status and a HEAD-versus-disk diff for a real repository', async
   run(['config', 'commit.gpgsign', 'false']);
   await writeFile(join(root, 'tracked.ts'), 'export const value = 1;\n');
   await writeFile(join(root, 'README.md'), 'docs\n');
+  await mkdir(join(root, 'sub'));
+  await writeFile(join(root, 'sub', 'inner.ts'), 'export const inner = 1;\n');
   run(['add', '.']);
   run(['commit', '-m', 'initial']);
   await writeFile(join(root, 'tracked.ts'), 'export const value = 2;\n');
+  await writeFile(join(root, 'sub', 'inner.ts'), 'export const inner = 2;\n');
   await writeFile(join(root, 'fresh.ts'), 'export const fresh = true;\n');
 
   const status = await readGitStatus(root);
   assert.equal(status.available, true, status.message);
   assert.deepEqual(status.entries.map((entry) => `${entry.status}:${entry.path}`).sort(), [
+    'modified:sub/inner.ts',
     'modified:tracked.ts',
     'untracked:fresh.ts',
   ]);
@@ -530,6 +548,11 @@ test('reads git status and a HEAD-versus-disk diff for a real repository', async
   assert.equal(modified?.diff.after, 'export const value = 2;\n');
   assert.equal(modified?.diff.isNew, false);
   assert.equal(diffLines(modified?.diff.before ?? '', modified?.diff.after ?? '').hunks.length, 1);
+
+  // Workspace opened at a repository subfolder: HEAD content still resolves.
+  const inner = await readGitFileDiff(join(root, 'sub'), 'inner.ts');
+  assert.equal(inner?.diff.before, 'export const inner = 1;\n');
+  assert.equal(inner?.diff.after, 'export const inner = 2;\n');
 
   const untracked = await readGitFileDiff(root, 'fresh.ts');
   assert.equal(untracked?.diff.isNew, true);
