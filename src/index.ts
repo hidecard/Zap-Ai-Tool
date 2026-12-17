@@ -23,3 +23,4 @@ export * from './runtimeSetup.js';
 export * from './setup.js';
 export * from './repoMap.js';
 export * from './repoIndex.js';
+export * from './promptCommands.js';

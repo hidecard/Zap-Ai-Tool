@@ -54,6 +54,8 @@ export interface RankedContextFile {
   matchedSymbols: string[];
   symbols: RepoSymbol[];
   reason: string;
+  /** Force-included by an @file mention in the prompt. */
+  mentioned?: boolean;
 }
 
 export interface ContextSelection {
@@ -61,6 +63,8 @@ export interface ContextSelection {
   repoMap: string;
   estimatedTokens: number;
   indexedFiles: number;
+  /** @mentions that were refused (protected, binary, or not indexed). */
+  rejectedMentions: { path: string; reason: string }[];
 }
 
 /** Selection plus index-build facts, as returned to the renderer. */
@@ -72,6 +76,8 @@ export interface ContextPreview extends ContextSelection {
 export interface SelectContextOptions {
   selectedPath?: string;
   excludePaths?: string[];
+  /** @mentioned paths: force-included after the selected file, budget-counted. */
+  mentionedPaths?: string[];
   maxFiles?: number;
   /** Estimated-token budget for related files (the selected file is always kept). */
   tokenBudget?: number;
@@ -705,22 +711,60 @@ export function selectContext(
   ranked.sort((left, right) => right.score - left.score || left.path.localeCompare(right.path));
 
   const files: RankedContextFile[] = [];
+  const included = new Set<string>();
   let estimatedTokens = 0;
   if (selectedEntry && !excluded.has(selectedEntry.path)) {
     const selected = ranked.find((file) => file.path === selectedEntry.path);
     if (selected) {
       files.push({ ...selected, reason: 'selected file' });
+      included.add(selected.path);
       estimatedTokens += Math.ceil(Math.min(selected.sizeBytes, 48_000) / 4);
     }
   }
+  // @mentions are force-included next (deduped against the selected file and
+  // each other) and consume the related-file token budget, so smart-context
+  // picks only fill what is left. Protected/binary/unindexed mentions are
+  // refused with a reason instead of entering context.
+  const rejectedMentions: { path: string; reason: string }[] = [];
   let relatedTokens = 0;
+  for (const rawPath of options.mentionedPaths ?? []) {
+    const path = rawPath.replaceAll('\\', '/').replace(/^\.\//, '');
+    if (included.has(path) || excluded.has(path)) continue;
+    if (isProtectedWorkspacePath(path) || isProjectConfigPath(path)) {
+      rejectedMentions.push({
+        path,
+        reason: 'Protected path — never sent to the model.',
+      });
+      continue;
+    }
+    const entry = ranked.find((file) => file.path === path);
+    if (!entry) {
+      rejectedMentions.push({
+        path,
+        reason: isIndexablePath(path)
+          ? 'Not found in the indexed project files.'
+          : 'Binary files cannot be included as context.',
+      });
+      continue;
+    }
+    if (files.length >= maxFiles) {
+      rejectedMentions.push({ path, reason: 'Context file limit reached.' });
+      continue;
+    }
+    const tokens = Math.ceil(Math.min(entry.sizeBytes, 12_000) / 4);
+    files.push({ ...entry, reason: 'mentioned with @', mentioned: true });
+    included.add(path);
+    relatedTokens += tokens;
+    estimatedTokens += tokens;
+  }
   for (const candidate of ranked) {
     if (files.length >= maxFiles) break;
-    if (candidate.path === selectedEntry?.path || candidate.score <= 0) continue;
+    if (included.has(candidate.path) || candidate.score <= 0) continue;
     const candidateTokens = Math.ceil(Math.min(candidate.sizeBytes, 12_000) / 4);
     // Related files share the token budget; a smaller later file may still fit.
     if (relatedTokens + candidateTokens > tokenBudget) continue;
     files.push(candidate);
+    included.add(candidate.path);
     relatedTokens += candidateTokens;
     estimatedTokens += candidateTokens;
   }
@@ -730,6 +774,7 @@ export function selectContext(
     repoMap: formatRepoMap(files),
     estimatedTokens,
     indexedFiles: index.files.length,
+    rejectedMentions,
   };
 }
 
