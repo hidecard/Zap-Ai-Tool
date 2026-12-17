@@ -121,6 +121,7 @@ export function ReviewDialog({
                   >
                     <span>{diff.path}</span>
                     {diff.isNew && <small>NEW</small>}
+                    {diff.isDeleted && <small>DELETED</small>}
                   </button>
                 </div>
               );
