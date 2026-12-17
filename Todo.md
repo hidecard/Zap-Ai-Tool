@@ -118,3 +118,10 @@
 - [x] CI-on-push workflow prepared (`.github/workflows/ci.yml`: format, type-check, test, build on Ubuntu + Windows for pushes to main and pull requests). Workflow files must be uploaded through the GitHub web UI; the connector route returns 403 for workflow paths.
 
 > Ranking is lexical (BM25), not semantic — there are no embeddings and no network calls. Whether smart context improves real model answers has not been measured yet; fixture tests prove deterministic selection only. The Phase 2 real-GGUF compatibility matrix item stays open.
+
+## Phase 10 — @file mentions + slash commands
+
+- [x] `@file` mentions in Ask/Build/Agent prompts: fuzzy picker over indexed workspace files (keyboard up/down/enter/tab/esc, mouse), quoted `@"path with space"` support, removable chips, force-included after the selected file and deduplicated against smart-context picks while counting against the token budget.
+- [x] Protected-path boundary for mentions: secrets, credentials, dependencies, build output, human-owned project config, and binary files are refused with the reason shown; unindexed mentions are reported, never silently dropped.
+- [x] Slash commands `/explain`, `/fix`, `/test`, `/refactor`, `/docs` with picker UI and one template module; text after the command (including @mentions) becomes the request focus; unknown commands are reported with the available list and not sent.
+- [x] Pure parser module (`src/promptCommands.ts`) shared by renderer, main process, and tests; docs in `docs/prompt-commands.md`.
