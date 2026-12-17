@@ -17,6 +17,7 @@ export interface FileReview {
   before: string;
   after: string;
   isNew?: boolean;
+  isDeleted?: boolean;
   selected: boolean;
   hunks: ReviewHunk[];
 }
@@ -66,6 +67,8 @@ export function narrowReviewedDiffs(diffs: FileDiff[], selections: ReviewSelecti
       before: diff.before,
       after,
       ...(diff.isNew === undefined ? {} : { isNew: diff.isNew }),
+      // Partial hunk selection turns a deletion into an ordinary edit.
+      ...(diff.isDeleted === true && after === '' ? { isDeleted: true } : {}),
     });
   }
   return narrowed;
@@ -105,6 +108,7 @@ export function createFileReviews(diffs: FileDiff[]): FileReview[] {
         before: diff.before,
         after: diff.after,
         ...(diff.isNew === undefined ? {} : { isNew: diff.isNew }),
+        ...(diff.isDeleted === undefined ? {} : { isDeleted: diff.isDeleted }),
         selected: false,
         hunks,
       };
@@ -113,6 +117,7 @@ export function createFileReviews(diffs: FileDiff[]): FileReview[] {
       before: diff.before,
       after: diff.after,
       ...(diff.isNew === undefined ? {} : { isNew: diff.isNew }),
+      ...(diff.isDeleted === undefined ? {} : { isDeleted: diff.isDeleted }),
       selected: true,
       hunks,
     };
@@ -147,6 +152,7 @@ export function selectReviewedDiffs(
       before: review.before,
       after,
       ...(review.isNew === undefined ? {} : { isNew: review.isNew }),
+      ...(review.isDeleted === true && after === '' ? { isDeleted: true } : {}),
     });
   }
   return diffs;

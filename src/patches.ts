@@ -110,6 +110,10 @@ export async function applyFileDiffs(
       } catch {
         existed = false;
       }
+      if (diff.isDeleted === true && diff.after !== '')
+        throw new Error(`Patch conflict: ${relativePath} is marked deleted but has content.`);
+      if (diff.isDeleted === true && !existed)
+        throw new Error(`Patch conflict: ${relativePath} must already exist to be deleted.`);
       if (diff.isNew === true && existed)
         throw new Error(`Patch conflict: ${relativePath} must not already exist.`);
       if (diff.isNew === false && !existed)
@@ -140,6 +144,10 @@ export async function applyFileDiffs(
 
     for (const diff of diffs) {
       const target = join(workspaceRoot, safeRelativePath(workspaceRoot, diff.path));
+      if (diff.isDeleted === true) {
+        await rm(target);
+        continue;
+      }
       const temporaryPath = `${target}.zap-tmp-${process.pid}-${Date.now()}`;
       await mkdir(dirname(target), { recursive: true });
       const encoding = targetEncodings.get(safeRelativePath(workspaceRoot, diff.path)) ?? 'utf8';

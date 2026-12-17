@@ -40,6 +40,8 @@ export interface FileDiff {
   after: string;
   /** True only when the proposal intends to create a file that must not already exist. */
   isNew?: boolean;
+  /** True when applying removes the file (after must be empty). Rollback restores it. */
+  isDeleted?: boolean;
 }
 
 export type TaskStatus =

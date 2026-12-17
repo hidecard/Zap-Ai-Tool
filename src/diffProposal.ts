@@ -1,5 +1,6 @@
 import type { FileDiff } from './domain.js';
 import { isProjectConfigPath, isProtectedWorkspacePath } from './pathSafety.js';
+import { looksLikeUnifiedDiff } from './unifiedDiff.js';
 
 function parseCandidate(raw: string): unknown {
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i)?.[1]?.trim();
@@ -83,4 +84,30 @@ export function parseFileDiffProposals(raw: string): FileDiff[] | undefined {
     diffs.push({ path, before: diff.before, after: diff.after, isNew: diff.isNew });
   }
   return diffs.length === 0 ? undefined : diffs;
+}
+
+export type ChangeProposal =
+  { kind: 'whole-file'; diffs: FileDiff[] } | { kind: 'unified-diff'; patch: string };
+
+/**
+ * Parses a model change proposal in either supported format:
+ * whole-file JSON (`{"diffs":[...]}`) or a unified diff, given raw, fenced
+ * as ```diff, or wrapped as `{"patch":"--- a/...\\n+++ b/...\\n@@ ..."}`.
+ * Unified diffs still need resolveUnifiedDiff against current disk contents.
+ * Mixing both formats in one proposal is refused.
+ */
+export function parseChangeProposal(raw: string): ChangeProposal | undefined {
+  if (looksLikeUnifiedDiff(raw)) return { kind: 'unified-diff', patch: raw.trim() };
+  const value = parseCandidate(raw);
+  if (value && typeof value === 'object') {
+    const object = value as { patch?: unknown; diffs?: unknown };
+    if (typeof object.patch === 'string' && object.patch.trim()) {
+      if (object.diffs !== undefined) return undefined;
+      return looksLikeUnifiedDiff(object.patch)
+        ? { kind: 'unified-diff', patch: object.patch }
+        : undefined;
+    }
+  }
+  const diffs = parseFileDiffProposals(raw);
+  return diffs ? { kind: 'whole-file', diffs } : undefined;
 }

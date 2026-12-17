@@ -24,3 +24,4 @@ export * from './setup.js';
 export * from './repoMap.js';
 export * from './repoIndex.js';
 export * from './promptCommands.js';
+export * from './unifiedDiff.js';
