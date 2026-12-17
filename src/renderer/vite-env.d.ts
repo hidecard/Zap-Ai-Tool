@@ -9,6 +9,7 @@ import type { WorkspaceConfig } from '../workspace.js';
 import type { TerminalResult } from '../tools.js';
 import type { SetupProgress, SetupState } from '../setup.js';
 import type { ContextPreview } from '../repoMap.js';
+import type { PatchReviewDecision, PlanDecision } from '../agentV2.js';
 
 export interface SearchOutcome {
   query: string;
@@ -28,6 +29,10 @@ declare global {
       complete(prompt: string, options?: CompletionOptions): Promise<CompletionResult>;
       runAgentTask(rootPath: string, instruction: string): Promise<AgentRunResult>;
       cancelAgentTask(): Promise<{ cancelled: boolean }>;
+      agentDecision(
+        kind: 'plan' | 'patch',
+        decision: PlanDecision | PatchReviewDecision,
+      ): Promise<{ accepted: boolean }>;
       onAgentProgress(listener: (event: AgentProgressEvent) => void): () => void;
       chooseWorkspace(): Promise<WorkspaceContext | null>;
       loadWorkspace(rootPath: string): Promise<WorkspaceContext>;

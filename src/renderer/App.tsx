@@ -12,7 +12,7 @@ import { parseChangeProposal } from '../diffProposal.js';
 import { resolveUnifiedDiff, unifiedDiffPaths } from '../unifiedDiff.js';
 import { diffLines } from '../diff.js';
 import { createReviewSelections, narrowReviewedDiffs } from '../review.js';
-import type { AgentProgressEvent } from '../agentRunner.js';
+import type { AgentPlan, AgentProgressEvent } from '../agentRunner.js';
 import type { AppSettings } from '../settings.js';
 import type { WorkspaceConfig } from '../workspace.js';
 import { buildRepoIndex, selectContext, type ContextPreview } from '../repoMap.js';
@@ -235,6 +235,10 @@ export function App(): ReactElement {
   const [requestBusy, setRequestBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [progress, setProgress] = useState<AgentProgressEvent[]>([]);
+  const [agentPlan, setAgentPlan] = useState<AgentPlan | null>(null);
+  const [planDraft, setPlanDraft] = useState('');
+  const [awaitingPlan, setAwaitingPlan] = useState(false);
+  const [awaitingPatch, setAwaitingPatch] = useState(false);
   const [proposedDiffs, setProposedDiffs] = useState<FileDiff[]>([]);
   const [activityLog, setActivityLog] = useState<string[]>([
     'Zap ready · project data stays on this device.',
@@ -314,6 +318,23 @@ export function App(): ReactElement {
     if (previewMode) return;
     const unsubscribe = window.zap.onAgentProgress((event) => {
       setProgress((items) => [...items, event].slice(-60));
+      if (event.plan) setAgentPlan(event.plan);
+      if (
+        event.kind === 'plan' &&
+        event.plan &&
+        event.message.includes('waiting for your approval')
+      ) {
+        setPlanDraft(event.plan.steps.map((step) => step.text).join('\n'));
+        setAwaitingPlan(true);
+      }
+      if (event.kind === 'patch-review' && event.diffs && event.diffs.length > 0) {
+        setProposedDiffs(event.diffs);
+        setReviewSelections(createReviewSelections(event.diffs));
+        setFeedback('');
+        setReviewDecision('pending');
+        setReviewMode('proposal');
+        setAwaitingPatch(true);
+      }
       setActivity(event.message);
       setActivityLog((items) => [`${event.kind} · ${event.message}`, ...items].slice(0, 8));
     });
@@ -713,6 +734,12 @@ export function App(): ReactElement {
     setCancelling(false);
     setProgress([]);
     setAgentResponse('');
+    if (agentMode === 'agent') {
+      setAgentPlan(null);
+      setAwaitingPlan(false);
+      setAwaitingPatch(false);
+      setProgress([]);
+    }
     setActivity(
       `${agentMode === 'ask' ? 'Answering' : agentMode === 'agent' ? 'Agent running' : 'Planning'}: ${request}`,
     );
@@ -1083,6 +1110,10 @@ export function App(): ReactElement {
       setReviewSelections({});
       setReviewMode('closed');
       setActivity(`Approved ${result.changedFiles.length} file(s) · backup ${result.backupId}`);
+      if (awaitingPatch) {
+        setAwaitingPatch(false);
+        await window.zap.agentDecision('patch', { applied: true });
+      }
       setActivityLog((items) => ['Change approved · backup created', ...items].slice(0, 8));
     } catch (error) {
       setActivity(`Patch blocked · ${error instanceof Error ? error.message : String(error)}`);
@@ -1093,6 +1124,13 @@ export function App(): ReactElement {
   };
 
   const rejectReview = (): void => {
+    if (awaitingPatch) {
+      setAwaitingPatch(false);
+      void window.zap.agentDecision('patch', {
+        applied: false,
+        ...(feedback.trim() ? { feedback: feedback.trim() } : {}),
+      });
+    }
     setReviewDecision('rejected');
     setProposedDiffs([]);
     setReviewSelections({});
@@ -1607,12 +1645,98 @@ export function App(): ReactElement {
               <pre>{agentResponse}</pre>
             </div>
           )}
+          {agentPlan && (
+            <div className="agent-plan" aria-live="polite">
+              <div className="agent-progress-head">
+                <span>Plan{awaitingPlan ? ' · approve, edit, or cancel' : ''}</span>
+              </div>
+              {awaitingPlan ? (
+                <>
+                  <textarea
+                    aria-label="Edit plan steps, one per line"
+                    value={planDraft}
+                    rows={Math.min(8, Math.max(2, planDraft.split('\n').length))}
+                    onChange={(event) => setPlanDraft(event.target.value)}
+                  />
+                  <div className="agent-plan-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const steps = planDraft
+                          .split('\n')
+                          .map((line) => line.trim())
+                          .filter(Boolean);
+                        if (steps.length === 0) return;
+                        setAwaitingPlan(false);
+                        void window.zap.agentDecision('plan', { approved: true, steps });
+                      }}
+                    >
+                      Approve plan
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setAwaitingPlan(false);
+                        void window.zap.agentDecision('plan', { approved: false });
+                      }}
+                    >
+                      Cancel run
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <ol>
+                  {agentPlan.steps.map((step, index) => (
+                    <li key={index} className={step.status}>
+                      {step.status === 'done' ? '✓ ' : step.status === 'active' ? '▸ ' : '· '}
+                      {step.text}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
+          {agentMode === 'agent' && (
+            <div className="agent-v2-settings">
+              <label>
+                Test command (optional)
+                <input
+                  aria-label="Agent test command"
+                  placeholder="npm test"
+                  defaultValue={settings?.agentTestCommand ?? ''}
+                  key={settings?.agentTestCommand ?? ''}
+                  disabled={requestBusy || previewMode}
+                  onBlur={(event) =>
+                    void updateSettings({ agentTestCommand: event.target.value.trim() })
+                  }
+                />
+              </label>
+              <label>
+                Max iterations
+                <input
+                  aria-label="Agent max iterations"
+                  type="number"
+                  min={1}
+                  max={5}
+                  defaultValue={settings?.agentMaxIterations ?? 3}
+                  key={settings?.agentMaxIterations ?? 3}
+                  disabled={requestBusy || previewMode}
+                  onBlur={(event) =>
+                    void updateSettings({ agentMaxIterations: Number(event.target.value) })
+                  }
+                />
+              </label>
+            </div>
+          )}
           {progress.length > 0 && (
             <div className="agent-progress" aria-live="polite">
               <div className="agent-progress-head">
                 <span>
-                  Step {progress.at(-1)?.step ?? 0} of {progress.at(-1)?.maxSteps ?? 0} ·{' '}
-                  {progress.at(-1)?.status ?? 'inspect'}
+                  Step {progress.at(-1)?.step ?? 0} of {progress.at(-1)?.maxSteps ?? 0}
+                  {progress.at(-1)?.iteration
+                    ? ` · iteration ${progress.at(-1)?.iteration}/${progress.at(-1)?.maxIterations ?? 1}`
+                    : ''}{' '}
+                  · {progress.at(-1)?.status ?? 'inspect'}
                 </span>
                 {requestBusy && (
                   <button
@@ -1625,7 +1749,7 @@ export function App(): ReactElement {
                 )}
               </div>
               <ul>
-                {progress.slice(-6).map((event, index) => (
+                {progress.slice(-10).map((event, index) => (
                   <li key={`${event.at}-${index}`} className={event.kind}>
                     {event.message}
                   </li>
