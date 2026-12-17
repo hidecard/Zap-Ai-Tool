@@ -35,6 +35,7 @@ import {
 } from '../src/settings.js';
 import { getRepoIndex } from '../src/repoIndex.js';
 import { selectContext, type ContextPreview } from '../src/repoMap.js';
+import { expandPrompt, mentionedPaths, SLASH_COMMANDS } from '../src/promptCommands.js';
 
 const distributionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const projectDirectory = fileURLToPath(new URL('../..', import.meta.url));
@@ -132,6 +133,7 @@ async function previewContext(
   const built = await getRepoIndex(rootPath, files, { maxFiles: appSettings.maxContextFiles });
   const selection = selectContext(built.index, prompt.slice(0, 2_000), {
     ...(selectedPath ? { selectedPath } : {}),
+    mentionedPaths: mentionedPaths(prompt.slice(0, 2_000)),
     excludePaths: (excludePaths ?? []).filter((path) => typeof path === 'string').slice(0, 50),
   });
   return { ...selection, cacheHit: built.cacheHit, truncated: built.truncated };
@@ -196,6 +198,12 @@ ipcMain.handle('agent:run', async (event, rootPath: string, instruction: string)
   agentTaskRunning = true;
   try {
     const workspace = await loadWorkspaceContext(rootPath);
+    const expanded = expandPrompt(instruction);
+    if (expanded.unknownCommand)
+      throw new Error(
+        `Unknown command /${expanded.unknownCommand}. Available: ${SLASH_COMMANDS.map((command) => `/${command.name}`).join(', ')}.`,
+      );
+    instruction = expanded.text;
     const parent = BrowserWindow.fromWebContents(sender);
     const ensureWorkspaceActive = (): void => {
       assertActiveWorkspace(rootPath, 'This agent task');
