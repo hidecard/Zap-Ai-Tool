@@ -12,6 +12,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 
 - Electron desktop shell with a React/Vite renderer and context-isolated preload bridge.
 - Local `.gguf` discovery, model selection, `llama-server` lifecycle, health checks, and completion requests.
+- One-click setup in Settings: detects `llama-server` (environment, Zap-installed copy, then PATH), can install the official llama.cpp CPU build for Windows/Linux/macOS from ggml-org releases, and offers a RAM-matched GGUF catalog (Qwen Coder 1.5B/3B/7B, DeepSeek R1 Distill 1.5B, Llama 3.2 3B) with resumable, checksum/header-validated downloads.
 - Optional hosted provider: any OpenAI-compatible `/chat/completions` endpoint can replace the local runtime from **Settings → Model provider**.
 - Workspace folder picker and drag-and-drop, ignore-aware file indexing, context estimates, and automatic reopening of the last project.
 - Explorer can create a new project file by relative path; it opens straight into edit mode and is written through the same backup/rollback boundary as every other change.
@@ -74,7 +75,7 @@ Tighten the terminal with **Settings → Terminal policy**: keep `Ask before eve
 
 `npm run benchmark` reports model discovery, workspace indexing, line-diff, and patch round-trip timings on a generated fixture project. Add `LLAMA_SERVER_PATH` and `GGUF_MODEL_PATH` to also measure `llama-server` load time and a real completion.
 
-The desktop runtime launches a compatible `llama-server` binary for the selected GGUF model, waits for `GET /health`, and sends completions to `POST /completion`. Install a compatible llama.cpp build and either put `llama-server` on `PATH` or set `LLAMA_SERVER_PATH` (and optionally `LLAMA_GPU_LAYERS`) before starting the app.
+The desktop runtime launches a compatible `llama-server` binary for the selected GGUF model, waits for `GET /health`, and sends completions to `POST /completion`. The easiest path is **Settings → One-click setup**: install the official llama.cpp CPU build, then download the recommended catalog model for your RAM. Manual installs still work — put `llama-server` on `PATH` or set `LLAMA_SERVER_PATH` (and optionally `LLAMA_GPU_LAYERS`) before starting the app. Catalog downloads resume after cancellation, verify the source SHA-256 where one is published, and always validate the GGUF header before the model becomes selectable.
 
 For a real model smoke test, run `LLAMA_SERVER_PATH=/path/to/llama-server GGUF_MODEL_PATH=/path/to/model.gguf npm test`. Without those variables, the real-model test is skipped while the fake-server adapter test still runs.
 

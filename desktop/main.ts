@@ -22,6 +22,12 @@ import { searchWorkspaceFiles, type SearchOptions } from '../src/search.js';
 import { readGitFileDiff, readGitStatus } from '../src/git.js';
 import type { FileDiff, ToolCall, WorkspaceContext } from '../src/domain.js';
 import {
+  downloadCatalogModel,
+  installRuntimeForSetup,
+  readSetupState,
+  type SetupProgress,
+} from '../src/setup.js';
+import {
   loadSettings,
   sanitizeSettingsPatch,
   saveSettings,
@@ -36,14 +42,16 @@ let modelsDirectory = resolveModelsDirectory({
   userDataDirectory: app.getPath('userData'),
 });
 const settingsPath = join(app.getPath('userData'), 'settings.json');
+const runtimeDirectory = join(app.getPath('userData'), 'runtime');
 let appSettings: AppSettings = { modelsDirectory, maxContextFiles: 2000 };
 let activeWorkspaceDirectory: string | undefined;
 let activeWorkspace: WorkspaceContext | undefined;
 let agentTaskRunning = false;
 
 function llamaOptions(): Record<string, unknown> {
+  const executablePath = process.env.LLAMA_SERVER_PATH ?? appSettings.llamaServerPath;
   return {
-    ...(process.env.LLAMA_SERVER_PATH ? { executablePath: process.env.LLAMA_SERVER_PATH } : {}),
+    ...(executablePath ? { executablePath } : {}),
     ...(process.env.LLAMA_GPU_LAYERS ? { gpuLayers: Number(process.env.LLAMA_GPU_LAYERS) } : {}),
   };
 }
@@ -58,6 +66,7 @@ let modelManager = new ModelManager(runtime);
 const agentControllers = new Map<number, AbortController>();
 const terminalControllers = new Map<number, AbortController>();
 const searchControllers = new Map<number, AbortController>();
+const setupControllers = new Map<number, AbortController>();
 
 function assertActiveWorkspace(rootPath: string, action: string): void {
   if (!activeWorkspaceDirectory || resolve(rootPath) !== resolve(activeWorkspaceDirectory))
@@ -367,6 +376,75 @@ ipcMain.handle('models:choose-file', async () => {
   return persistSettings({ ...appSettings, modelPaths });
 });
 
+ipcMain.handle('setup:state', async () => {
+  await mkdir(modelsDirectory, { recursive: true });
+  return readSetupState({ modelsDirectory, runtimeDirectory });
+});
+
+ipcMain.handle('setup:download-model', async (event, modelId: string, overwrite?: boolean) => {
+  if (setupControllers.has(event.sender.id))
+    throw new Error('A setup download is already running.');
+  const controller = new AbortController();
+  setupControllers.set(event.sender.id, controller);
+  const sender = event.sender;
+  try {
+    await mkdir(modelsDirectory, { recursive: true });
+    const result = await downloadCatalogModel(modelId, {
+      modelsDirectory,
+      overwrite: overwrite === true,
+      signal: controller.signal,
+      onProgress: (progress: SetupProgress) => {
+        if (!sender.isDestroyed()) sender.send('setup:progress', progress);
+      },
+    });
+    return {
+      modelId: result.model.id,
+      path: result.path,
+      bytes: result.bytes,
+      state: await readSetupState({ modelsDirectory, runtimeDirectory }),
+    };
+  } finally {
+    setupControllers.delete(event.sender.id);
+  }
+});
+
+ipcMain.handle('setup:install-runtime', async (event) => {
+  if (setupControllers.has(event.sender.id))
+    throw new Error('A setup download is already running.');
+  const controller = new AbortController();
+  setupControllers.set(event.sender.id, controller);
+  const sender = event.sender;
+  try {
+    const result = await installRuntimeForSetup({
+      runtimeDirectory,
+      signal: controller.signal,
+      onProgress: (progress: SetupProgress) => {
+        if (!sender.isDestroyed()) sender.send('setup:progress', progress);
+      },
+    });
+    if (result.runtime.path) {
+      await persistSettings({ ...appSettings, llamaServerPath: result.runtime.path });
+      await runtime.unload().catch(() => undefined);
+      runtime = buildRuntime();
+      modelManager = new ModelManager(runtime);
+    }
+    return {
+      assetName: result.assetName,
+      releaseTag: result.releaseTag,
+      state: await readSetupState({ modelsDirectory, runtimeDirectory }),
+    };
+  } finally {
+    setupControllers.delete(event.sender.id);
+  }
+});
+
+ipcMain.handle('setup:cancel', async (event) => {
+  const controller = setupControllers.get(event.sender.id);
+  if (!controller) return { cancelled: false };
+  controller.abort();
+  return { cancelled: true };
+});
+
 ipcMain.handle('terminal:run', async (event, rootPath: string, command: string) => {
   assertActiveWorkspace(rootPath, 'Terminal commands');
   if (!command.trim()) throw new Error('Enter a terminal command first.');
@@ -420,5 +498,6 @@ app.on('before-quit', (event) => {
   for (const controller of agentControllers.values()) controller.abort();
   for (const controller of terminalControllers.values()) controller.abort();
   for (const controller of searchControllers.values()) controller.abort();
+  for (const controller of setupControllers.values()) controller.abort();
   void runtime.unload().finally(() => app.quit());
 });

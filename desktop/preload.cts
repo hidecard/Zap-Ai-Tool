@@ -13,6 +13,7 @@ import type { SearchMatch, SearchOptions } from '../src/search.js';
 import type { GitSnapshot, GitFileDiff } from '../src/git.js';
 import type { WorkspaceConfig } from '../src/workspace.js';
 import type { TerminalResult } from '../src/tools.js';
+import type { SetupProgress, SetupState } from '../src/setup.js';
 
 const zap = {
   listModels: (): Promise<{ models: ModelDescriptor[]; state: ModelManagerState }> =>
@@ -77,6 +78,20 @@ const zap = {
   chooseModelsDirectory: (): Promise<AppSettings | null> =>
     ipcRenderer.invoke('settings:choose-models-directory'),
   chooseModelFile: (): Promise<AppSettings | null> => ipcRenderer.invoke('models:choose-file'),
+  getSetupState: (): Promise<SetupState> => ipcRenderer.invoke('setup:state'),
+  downloadCatalogModel: (
+    modelId: string,
+    overwrite?: boolean,
+  ): Promise<{ modelId: string; path: string; bytes: number; state: SetupState }> =>
+    ipcRenderer.invoke('setup:download-model', modelId, overwrite),
+  installRuntime: (): Promise<{ assetName: string; releaseTag: string; state: SetupState }> =>
+    ipcRenderer.invoke('setup:install-runtime'),
+  cancelSetup: (): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('setup:cancel'),
+  onSetupProgress: (listener: (event: SetupProgress) => void): (() => void) => {
+    const handler = (_event: IpcRendererEvent, payload: SetupProgress): void => listener(payload);
+    ipcRenderer.on('setup:progress', handler);
+    return () => ipcRenderer.removeListener('setup:progress', handler);
+  },
   runTerminal: (rootPath: string, command: string): Promise<TerminalResult> =>
     ipcRenderer.invoke('terminal:run', rootPath, command),
   cancelTerminal: (): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('terminal:cancel'),

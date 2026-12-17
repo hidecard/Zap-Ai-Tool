@@ -17,3 +17,7 @@ export * from './search.js';
 export * from './git.js';
 export * from './gguf.js';
 export * from './patches.js';
+export * from './modelCatalog.js';
+export * from './download.js';
+export * from './runtimeSetup.js';
+export * from './setup.js';

@@ -95,3 +95,14 @@
 - [x] Add full-text project search and an actual Git status/diff integration.
 
 > "Sandboxed terminal" here means workspace-confined execution with a scrubbed child environment, blocked dangerous patterns, timeouts, and a configurable allow-list. It is defense-in-depth, not an OS-level sandbox; see `docs/threat-model.md`.
+
+## Phase 8 — One-click setup
+
+- [x] Curated model catalog (Qwen Coder 1.5B/3B/7B, DeepSeek R1 Distill 1.5B, Llama 3.2 3B; Q4_K_M) with source repository, size, license, and RAM guidance; verified SHA-256 where the source publishes one, GGUF header validation always.
+- [x] RAM-based recommendation: catalog entries are marked fits/tight/too-large for the machine and the best fitting coder model is flagged RECOMMENDED.
+- [x] Model download manager: progress, cancel, resume from a `.part` file via HTTP Range, disk-space precheck, atomic rename, no silent overwrite of an existing model.
+- [x] llama-server detection (LLAMA_SERVER_PATH, Zap-installed copy, then PATH) with status in Settings.
+- [x] Guided llama-server install from official ggml-org/llama.cpp GitHub releases (Windows x64, Linux x64/arm64, macOS arm64/x64 CPU builds), GitHub digest verification when present, zip-slip/symlink-safe extraction into the per-user runtime folder, manual-install guidance where no prebuilt is known.
+- [x] Settings one-click setup panel wiring runtime install, catalog download/resume, progress, and cancellation through the preload bridge.
+
+> A catalog entry is not a compatibility test. The Phase 2 item "Test with Llama, DeepSeek, and Qwen-compatible GGUF models" stays open until real files from each family have produced completions through llama-server (see docs/llama-runtime.md). Guided install picks CPU builds on purpose; GPU builds remain a manual choice.

@@ -1075,6 +1075,7 @@ export function App(): ReactElement {
               onChooseModelFile={chooseModelFile}
               onCheckHealth={checkHealth}
               onSaveProjectConfig={saveProjectConfig}
+              onSetupChanged={refreshModels}
             />
           ) : workspace ? (
             <>

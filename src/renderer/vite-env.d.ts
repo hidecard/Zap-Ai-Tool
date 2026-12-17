@@ -7,6 +7,7 @@ import type { SearchMatch, SearchOptions } from '../search.js';
 import type { GitFileDiff, GitSnapshot } from '../git.js';
 import type { WorkspaceConfig } from '../workspace.js';
 import type { TerminalResult } from '../tools.js';
+import type { SetupProgress, SetupState } from '../setup.js';
 
 export interface SearchOutcome {
   query: string;
@@ -54,6 +55,14 @@ declare global {
       ): Promise<AppSettings & { state: ModelManagerState }>;
       chooseModelsDirectory(): Promise<AppSettings | null>;
       chooseModelFile(): Promise<AppSettings | null>;
+      getSetupState(): Promise<SetupState>;
+      downloadCatalogModel(
+        modelId: string,
+        overwrite?: boolean,
+      ): Promise<{ modelId: string; path: string; bytes: number; state: SetupState }>;
+      installRuntime(): Promise<{ assetName: string; releaseTag: string; state: SetupState }>;
+      cancelSetup(): Promise<{ cancelled: boolean }>;
+      onSetupProgress(listener: (event: SetupProgress) => void): () => void;
       runTerminal(rootPath: string, command: string): Promise<TerminalResult>;
       cancelTerminal(): Promise<{ cancelled: boolean }>;
     };

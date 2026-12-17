@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactElement } from 'react';
 import type { AppSettings, ProviderKind, TerminalPolicyMode } from '../../settings.js';
 import type { WorkspaceContext } from '../../domain.js';
 import type { WorkspaceConfig } from '../../workspace.js';
+import { SetupPanel } from './SetupPanel.js';
 
 export interface SettingsPanelProps {
   settings: AppSettings | null;
@@ -15,6 +16,7 @@ export interface SettingsPanelProps {
   onChooseModelFile: () => Promise<void>;
   onCheckHealth: () => Promise<void>;
   onSaveProjectConfig: (config: WorkspaceConfig) => Promise<void>;
+  onSetupChanged?: () => Promise<void>;
 }
 
 /** Persistent preferences: local models, provider, terminal policy, project rules. */
@@ -30,6 +32,7 @@ export function SettingsPanel({
   onChooseModelFile,
   onCheckHealth,
   onSaveProjectConfig,
+  onSetupChanged,
 }: SettingsPanelProps): ReactElement {
   const [limit, setLimit] = useState('2000');
   const [providerKind, setProviderKind] = useState<ProviderKind>('llama-server');
@@ -115,6 +118,11 @@ export function SettingsPanel({
       {settings?.modelPaths && settings.modelPaths.length > 0 && (
         <small>{settings.modelPaths.length} external GGUF model(s) remembered.</small>
       )}
+
+      <SetupPanel
+        previewMode={previewMode}
+        onSetupChanged={onSetupChanged ?? (async () => undefined)}
+      />
 
       <div className="setting-row">
         <span>Model provider</span>

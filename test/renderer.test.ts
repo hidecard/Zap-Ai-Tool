@@ -7,6 +7,7 @@ import { DiffFile } from '../src/renderer/components/DiffFile.js';
 import { ReviewDialog } from '../src/renderer/components/ReviewDialog.js';
 import { SearchPanel } from '../src/renderer/components/SearchPanel.js';
 import { SettingsPanel } from '../src/renderer/components/SettingsPanel.js';
+import { SetupPanel } from '../src/renderer/components/SetupPanel.js';
 import { SourceControlPanel } from '../src/renderer/components/SourceControlPanel.js';
 import { diffLines } from '../src/diff.js';
 import { createReviewSelections } from '../src/review.js';
@@ -139,4 +140,16 @@ test('renders provider, terminal policy, and project rule settings', () => {
   assert.match(markup, /aria-label="Ignored paths"/);
   assert.match(markup, /Save project rules/);
   assert.match(markup, /Check runtime health/);
+});
+
+test('renders one-click setup with a RAM-matched recommendation', () => {
+  const markup = renderToStaticMarkup(h(SetupPanel, { previewMode: true, onSetupChanged: noop }));
+  assert.match(markup, /One-click setup/);
+  assert.match(markup, /llama-server runtime/);
+  assert.match(markup, /Install llama-server \(official build\)/);
+  assert.match(markup, /Qwen2\.5 Coder 3B Instruct/);
+  assert.match(markup, /RECOMMENDED/);
+  assert.match(markup, /DeepSeek R1 Distill Qwen 1\.5B/);
+  assert.match(markup, /Llama 3\.2 3B Instruct/);
+  assert.match(markup, /TOO LARGE/);
 });

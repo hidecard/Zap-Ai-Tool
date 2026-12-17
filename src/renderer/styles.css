@@ -1701,3 +1701,82 @@ button {
 .agent-progress li.cancelled {
   color: #ff9aa5;
 }
+
+/* One-click setup: runtime status, model catalog, download progress */
+.setup-panel {
+  margin: 4px 0 10px;
+  padding: 10px;
+  border: 1px solid #2b4a63;
+  border-radius: 8px;
+  background: #0f1e30;
+}
+.catalog-entry {
+  margin: 8px 0;
+  padding: 9px;
+  border: 1px solid #22394f;
+  border-radius: 7px;
+  background: #122539;
+}
+.catalog-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 5px;
+  color: #e6f0fa;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.catalog-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #a8e6cf;
+  color: #102f38;
+  font-size: 8px;
+  letter-spacing: 0.06em;
+}
+.catalog-fit {
+  margin-left: auto;
+  font-size: 8px;
+  letter-spacing: 0.06em;
+}
+.catalog-fit.fit-fits {
+  color: #8fe3c0;
+}
+.catalog-fit.fit-tight {
+  color: #ffd479;
+}
+.catalog-fit.fit-too-large {
+  color: #ff9dab;
+}
+.catalog-entry small,
+.setup-panel > small {
+  display: block;
+  margin: 0 0 6px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.catalog-entry .settings-action {
+  margin-bottom: 2px;
+}
+.catalog-installed {
+  color: #8fe3c0 !important;
+}
+.setup-progress {
+  margin-top: 10px;
+}
+.setup-progress-bar {
+  height: 7px;
+  margin: 6px 0 8px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #1b324a;
+}
+.setup-progress-bar span {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #7fd6b2;
+  transition: width 0.2s ease;
+}

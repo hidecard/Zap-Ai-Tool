@@ -2,9 +2,18 @@
 
 Zap starts one local `llama-server` process for the selected GGUF model. The adapter passes the model path as an argument (never through a shell), waits for `GET /health` to return HTTP 200, sends generation requests to `POST /completion`, and terminates the process during unload or model switching.
 
+## One-click setup
+
+Settings → One-click setup removes the manual first-run steps:
+
+1. **Runtime.** Zap looks for `llama-server` in `LLAMA_SERVER_PATH`, then in the copy it installed under the per-user app-data `runtime/` folder, then on `PATH`, and shows which one it found. When none is found on Windows x64, Linux x64/arm64, or macOS arm64/x64, **Install llama-server** downloads the latest official CPU build from `ggml-org/llama.cpp` GitHub releases (`llama-b<build>-bin-win-cpu-x64.zip`, `...-ubuntu-x64.tar.gz`, `...-macos-arm64.tar.gz`, and siblings), verifies the SHA-256 digest GitHub reports for the asset when present, and extracts it with path-traversal and symlink protection. The installer never executes the downloaded binary; it runs only when you select a model. CPU builds are chosen deliberately so the install works everywhere — CUDA/Vulkan/Metal-tuned builds remain a manual choice. On a platform with no known official prebuilt, Settings shows manual-install guidance instead of a broken button.
+2. **Model.** The catalog lists Qwen2.5 Coder 1.5B/3B/7B, DeepSeek R1 Distill Qwen 1.5B, and Llama 3.2 3B (all Q4_K_M GGUF from their Hugging Face repositories), each marked fits/tight/too-large for the machine's RAM with the best fitting coder model flagged RECOMMENDED. Downloads show progress, can be cancelled and resumed from a `.part` file, check free disk space first, verify the source SHA-256 where one is published (the Qwen 7B entry has no verified checksum and is validated by GGUF header inspection), and never silently overwrite an existing model file.
+
+A catalog entry is not a compatibility test: the matrix below still needs a real file from each family run through `llama-server` before any row is marked verified.
+
 ## Configuration
 
-Install a compatible llama.cpp build and set `LLAMA_SERVER_PATH` when `llama-server` is not on `PATH`. `LLAMA_GPU_LAYERS` is optional; omit it for CPU inference. The default server is bound to `127.0.0.1:8090` and uses a 4096-token context. The adapter also supports custom settings through its TypeScript API.
+Install a compatible llama.cpp build (or use one-click setup above) and set `LLAMA_SERVER_PATH` when `llama-server` is not on `PATH`. `LLAMA_GPU_LAYERS` is optional; omit it for CPU inference. The default server is bound to `127.0.0.1:8090` and uses a 4096-token context. The adapter also supports custom settings through its TypeScript API.
 
 Example:
 

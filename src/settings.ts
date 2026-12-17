@@ -30,6 +30,8 @@ export interface AppSettings {
   maxContextFiles: number;
   terminalPolicy?: TerminalPolicy;
   provider?: ProviderSettings;
+  /** llama-server Zap installed (or the user picked) for the local runtime. */
+  llamaServerPath?: string;
 }
 
 export const DEFAULT_TERMINAL_POLICY: TerminalPolicy = {
@@ -133,6 +135,8 @@ export async function loadSettings(
     if (terminalPolicy) settings.terminalPolicy = terminalPolicy;
     const provider = normalizeProvider(raw.provider);
     if (provider) settings.provider = provider;
+    if (typeof raw.llamaServerPath === 'string' && raw.llamaServerPath.trim())
+      settings.llamaServerPath = raw.llamaServerPath;
     return settings;
   } catch {
     return { ...defaults };
