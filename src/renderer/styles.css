@@ -2058,3 +2058,71 @@ button {
 .mention-rejected small {
   color: #ff9dab !important;
 }
+
+/* ---- Git stage/commit ------------------------------------------------- */
+.source-panel .git-row {
+  cursor: default;
+}
+.source-panel .git-row input[type='checkbox'] {
+  flex: 0 0 auto;
+  accent-color: #57c98a;
+}
+.source-panel .git-path {
+  min-width: 0;
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.source-panel .git-path:disabled {
+  cursor: not-allowed;
+  opacity: 0.75;
+}
+.git-notice {
+  display: block;
+  color: #a8e6cf;
+  font-size: 11px;
+  margin: 4px 0;
+  overflow-wrap: anywhere;
+}
+.git-commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 8px 0;
+}
+.git-commit-box textarea {
+  min-height: 52px;
+  resize: vertical;
+  box-sizing: border-box;
+  width: 100%;
+}
+.git-commit-actions {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+}
+.git-confirm {
+  border: 1px solid #2b4a6b;
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #0c1725;
+  color: #c6d8ec;
+  font-size: 11px;
+}
+.git-confirm ul {
+  margin: 6px 0;
+  padding-left: 16px;
+  overflow-wrap: anywhere;
+}
+.git-confirm p {
+  margin: 6px 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

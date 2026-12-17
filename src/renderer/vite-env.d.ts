@@ -4,7 +4,7 @@ import type { PatchApplyResult } from '../patches.js';
 import type { CompletionOptions, CompletionResult } from '../llamaRuntime.js';
 import type { AppSettings } from '../settings.js';
 import type { SearchMatch, SearchOptions } from '../search.js';
-import type { GitFileDiff, GitSnapshot } from '../git.js';
+import type { GitCommitResult, GitFileDiff, GitSnapshot } from '../git.js';
 import type { WorkspaceConfig } from '../workspace.js';
 import type { TerminalResult } from '../tools.js';
 import type { SetupProgress, SetupState } from '../setup.js';
@@ -59,6 +59,13 @@ declare global {
       ): Promise<ContextPreview>;
       gitStatus(rootPath: string): Promise<GitSnapshot>;
       gitDiff(rootPath: string, filePath: string): Promise<GitFileDiff | undefined>;
+      gitStage(rootPath: string, paths: string[]): Promise<GitSnapshot>;
+      gitUnstage(rootPath: string, paths: string[]): Promise<GitSnapshot>;
+      gitCommit(
+        rootPath: string,
+        message: string,
+        confirmedPaths: string[],
+      ): Promise<GitCommitResult>;
       applyPatches(rootPath: string, diffs: FileDiff[]): Promise<PatchApplyResult>;
       rollbackPatches(rootPath: string, backupId: string): Promise<string[]>;
       getSettings(): Promise<AppSettings>;
