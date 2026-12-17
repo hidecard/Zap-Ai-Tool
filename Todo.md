@@ -132,3 +132,11 @@
 - [x] Strict pure parser/applier (`src/unifiedDiff.ts`): workspace-confined paths, protected/project-config refusal, max 8 files / 32 hunks per file / 64 total, exact context matching with unique-offset search, ambiguous or mismatched context rejects the whole patch with a clear reason, no partial apply.
 - [x] Create/delete via `/dev/null` (deletion is a real file removal with backup/rollback; partial hunk selection turns it back into an edit), renames refused with delete-plus-create guidance, `\ No newline at end of file` and CRLF round-trip.
 - [x] Patch results are ordinary reviewed diffs: existing hunk review, transactional apply, backup and rollback reused; docs in `docs/partial-patches.md`.
+
+## Phase 12 — Agent v2 plan/test-fix loop
+
+- [x] Plan-first Agent runs: model returns a validated 1–8 step plan shown in the panel; user approves, edits (one step per line), or cancels before any tool/patch step; invalid plans retry once then stop.
+- [x] Per-iteration patch review gate reusing the existing review dialog, hunk selection, transactional apply, backup and rollback; rejection feedback returns to the model. Nothing auto-applies.
+- [x] Optional user-configured test command (persisted setting) run after each applied patch through the existing terminal policy (blocked patterns, allow-list, approval prompt, timeout/output caps); failures are summarized (ANSI stripped, tail-capped) and fed back for a fix iteration.
+- [x] Max iterations configurable 1–5 (default 3); clear stop conditions (tests pass, no test command, limit reached, cancel/Stop mid-run including open gates); timeline UI with plan-step status, iteration count, and test results.
+- [x] Pure state-machine helpers (`src/agentV2.ts`) with fake-model/fake-runner tests: plan parse, edit/cancel, test-pass stop, test-fail loop, iteration limit, patch-reject feedback, disallowed test command; docs in `docs/agent-v2.md`.
