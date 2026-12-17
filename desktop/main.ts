@@ -19,7 +19,13 @@ import {
 import { applyFileDiffs, rollbackFileDiffs, writeWorkspaceFile } from '../src/patches.js';
 import { readWorkspaceFile, readWorkspaceFileIfExists, runApprovedTerminal } from '../src/tools.js';
 import { searchWorkspaceFiles, type SearchOptions } from '../src/search.js';
-import { readGitFileDiff, readGitStatus } from '../src/git.js';
+import {
+  commitGit,
+  readGitFileDiff,
+  readGitStatus,
+  stageGitPaths,
+  unstageGitPaths,
+} from '../src/git.js';
 import type { FileDiff, ToolCall, WorkspaceContext } from '../src/domain.js';
 import {
   downloadCatalogModel,
@@ -427,6 +433,24 @@ ipcMain.handle('git:diff', async (_event, rootPath: string, filePath: string) =>
   assertActiveWorkspace(rootPath, 'Git diff');
   return readGitFileDiff(rootPath, filePath);
 });
+
+ipcMain.handle('git:stage', async (_event, rootPath: string, paths: string[]) => {
+  assertActiveWorkspace(rootPath, 'Git stage');
+  return stageGitPaths(rootPath, Array.isArray(paths) ? paths : []);
+});
+
+ipcMain.handle('git:unstage', async (_event, rootPath: string, paths: string[]) => {
+  assertActiveWorkspace(rootPath, 'Git unstage');
+  return unstageGitPaths(rootPath, Array.isArray(paths) ? paths : []);
+});
+
+ipcMain.handle(
+  'git:commit',
+  async (_event, rootPath: string, message: string, confirmedPaths: string[]) => {
+    assertActiveWorkspace(rootPath, 'Git commit');
+    return commitGit(rootPath, message ?? '', Array.isArray(confirmedPaths) ? confirmedPaths : []);
+  },
+);
 
 ipcMain.handle('patches:apply', async (_event, rootPath: string, diffs: FileDiff[]) =>
   applyFileDiffs(rootPath, diffs),

@@ -10,7 +10,7 @@ import type { PatchApplyResult } from '../src/patches.js';
 import type { CompletionOptions, CompletionResult } from '../src/llamaRuntime.js';
 import type { AppSettings } from '../src/settings.js';
 import type { SearchMatch, SearchOptions } from '../src/search.js';
-import type { GitSnapshot, GitFileDiff } from '../src/git.js';
+import type { GitCommitResult, GitSnapshot, GitFileDiff } from '../src/git.js';
 import type { WorkspaceConfig } from '../src/workspace.js';
 import type { TerminalResult } from '../src/tools.js';
 import type { SetupProgress, SetupState } from '../src/setup.js';
@@ -79,6 +79,16 @@ const zap = {
   gitStatus: (rootPath: string): Promise<GitSnapshot> => ipcRenderer.invoke('git:status', rootPath),
   gitDiff: (rootPath: string, filePath: string): Promise<GitFileDiff | undefined> =>
     ipcRenderer.invoke('git:diff', rootPath, filePath),
+  gitStage: (rootPath: string, paths: string[]): Promise<GitSnapshot> =>
+    ipcRenderer.invoke('git:stage', rootPath, paths),
+  gitUnstage: (rootPath: string, paths: string[]): Promise<GitSnapshot> =>
+    ipcRenderer.invoke('git:unstage', rootPath, paths),
+  gitCommit: (
+    rootPath: string,
+    message: string,
+    confirmedPaths: string[],
+  ): Promise<GitCommitResult> =>
+    ipcRenderer.invoke('git:commit', rootPath, message, confirmedPaths),
   applyPatches: (rootPath: string, diffs: FileDiff[]): Promise<PatchApplyResult> =>
     ipcRenderer.invoke('patches:apply', rootPath, diffs),
   rollbackPatches: (rootPath: string, backupId: string): Promise<string[]> =>
