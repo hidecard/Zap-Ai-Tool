@@ -1,6 +1,16 @@
-import { access, chmod, mkdir, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  access,
+  chmod,
+  mkdir,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { basename, dirname, join, resolve, sep } from 'node:path';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { gunzipSync, inflateRawSync } from 'node:zlib';
 import { downloadFile, type DownloadProgress } from './download.js';
 
@@ -35,7 +45,11 @@ export interface RuntimeAsset {
   sha256?: string;
 }
 
-const RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest';
+// Not /releases/latest: upstream's newest release can be a versioned
+// announcement (e.g. v1.2.0, verified 2026-12-17) carrying no binaries,
+// while the b<build> releases carry them. Scan the recent releases and
+// take the first one that actually has this platform's asset.
+const RELEASE_API = 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10';
 
 /**
  * Official release asset pattern per platform/arch, e.g.
@@ -58,7 +72,9 @@ export function runtimeAssetPattern(
       pattern: /^llama-b\d+-bin-macos-arm64\.tar\.gz$/,
       label: 'macOS Apple Silicon',
     },
-    'darwin:x64': { pattern: /^llama-b\d+-bin-macos-x64\.tar\.gz$/, label: 'macOS Intel' },
+    // No darwin:x64: upstream b-builds no longer publish a macOS Intel
+    // asset (checked b13404, 2026-12-17 — arm64 only), so Intel Macs get
+    // manual-install guidance instead of a button that always fails.
   };
   return table[`${platform}:${arch}`];
 }
@@ -196,6 +212,8 @@ interface ArchiveEntry {
   name: string;
   data: Buffer;
   executable: boolean;
+  /** Relative symlink target (official tarballs link libllama.so -> .so.N). */
+  linkTarget?: string;
 }
 
 function readZipEntries(archive: Buffer): ArchiveEntry[] {
@@ -224,9 +242,11 @@ function readZipEntries(archive: Buffer): ArchiveEntry[] {
     const name = archive.toString('utf8', offset + 46, offset + 46 + nameLength);
     offset += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith('/')) continue;
-    // Unix file type lives in the high 16 bits; refuse symlinks (0o120000).
+    // Unix file type lives in the high 16 bits. Symlinks (0o120000) are
+    // kept only when their target stays inside the install folder
+    // (validated at extraction); the link target is the entry data.
     const unixMode = externalAttributes >>> 16;
-    if ((unixMode & 0o170000) === 0o120000) throw new Error(`Refusing symlink in archive: ${name}`);
+    const isSymlink = (unixMode & 0o170000) === 0o120000;
     if (archive.readUInt32LE(localOffset) !== 0x04034b50)
       throw new Error('Downloaded zip archive is corrupt.');
     const localNameLength = archive.readUInt16LE(localOffset + 26);
@@ -237,7 +257,12 @@ function readZipEntries(archive: Buffer): ArchiveEntry[] {
     if (method === 0) data = Buffer.from(compressed);
     else if (method === 8) data = inflateRawSync(compressed);
     else throw new Error(`Unsupported zip compression method ${method} for ${name}.`);
-    entries.push({ name, data, executable: (unixMode & 0o111) !== 0 });
+    entries.push({
+      name,
+      data,
+      executable: (unixMode & 0o111) !== 0,
+      ...(isSymlink ? { linkTarget: data.toString('utf8') } : {}),
+    });
   }
   return entries;
 }
@@ -261,8 +286,20 @@ function readTarGzEntries(archive: Buffer): ArchiveEntry[] {
     const data = tar.subarray(offset, offset + size);
     offset += Math.ceil(size / 512) * 512;
     if (typeFlag === '5') continue; // directory
-    if (typeFlag === '2' || typeFlag === '1')
-      throw new Error(`Refusing link entry in archive: ${fullName}`);
+    if (typeFlag === '2' || typeFlag === '1') {
+      // Official tarballs symlink libllama-common.so -> .so.<build> etc.
+      // Keep the link only if its target resolves inside the install
+      // folder (validated at extraction); hard links name a path from the
+      // archive root, symlinks are relative to the link's directory.
+      const linkName = header.toString('utf8', 157, 257).replace(/\0.*$/, '');
+      entries.push({
+        name: fullName,
+        data: Buffer.alloc(0),
+        executable: false,
+        linkTarget: typeFlag === '1' ? `/${linkName}` : linkName,
+      });
+      continue;
+    }
     if (typeFlag !== '0' && typeFlag !== '\0') continue;
     entries.push({
       name: fullName,
@@ -289,12 +326,40 @@ export async function extractRuntimeArchive(
   const entries = isZip ? readZipEntries(archive) : readTarGzEntries(archive);
   if (entries.length === 0) throw new Error('Downloaded archive contained no files.');
   const written: string[] = [];
+  const links: Array<{ target: string; linkTarget: string }> = [];
   for (const entry of entries) {
     const target = safeEntryPath(destinationDirectory, entry.name);
     await mkdir(dirname(target), { recursive: true });
+    if (entry.linkTarget !== undefined) {
+      links.push({ target, linkTarget: entry.linkTarget });
+      continue;
+    }
     await writeFile(target, entry.data);
     if (process.platform !== 'win32' && (entry.executable || basename(target).startsWith('llama-')))
       await chmod(target, 0o755).catch(() => undefined);
+    written.push(target);
+  }
+  // Links last, so targets exist; refuse any that escape the folder.
+  const root = resolve(destinationDirectory);
+  for (const { target, linkTarget } of links) {
+    const fromRoot = linkTarget.startsWith('/');
+    const relativeTarget = fromRoot ? linkTarget.slice(1) : linkTarget;
+    if (!relativeTarget || relativeTarget.includes(':') || relativeTarget.includes('\\'))
+      throw new Error(`Refusing unsafe link in archive: ${target} -> ${linkTarget}`);
+    const resolved = fromRoot
+      ? resolve(root, relativeTarget)
+      : resolve(dirname(target), relativeTarget);
+    if (resolved !== root && !resolved.startsWith(root + sep))
+      throw new Error(`Refusing link outside the install folder: ${target} -> ${linkTarget}`);
+    await rm(target, { force: true });
+    try {
+      // Store the target relative to the link so the folder stays movable.
+      await symlink(relative(dirname(target), resolved), target);
+    } catch {
+      // Windows without Developer Mode cannot create symlinks; a copy of
+      // the (already validated, in-folder) target works the same.
+      await writeFile(target, await readFile(resolved));
+    }
     written.push(target);
   }
   return written;
@@ -342,7 +407,7 @@ export async function installLlamaServer(
       `Could not read the llama.cpp release list (HTTP ${releaseResponse.status}). ` +
         'Check your internet connection and try again.',
     );
-  const release = (await releaseResponse.json()) as {
+  const releases = (await releaseResponse.json()) as Array<{
     tag_name?: string;
     assets?: Array<{
       name?: string;
@@ -350,21 +415,29 @@ export async function installLlamaServer(
       size?: number;
       digest?: string;
     }>;
-  };
-  const assets: RuntimeAsset[] = (release.assets ?? [])
-    .filter((asset) => asset.name && asset.browser_download_url)
-    .map((asset) => ({
-      name: asset.name as string,
-      downloadUrl: asset.browser_download_url as string,
-      ...(typeof asset.size === 'number' ? { sizeBytes: asset.size } : {}),
-      ...(asset.digest?.startsWith('sha256:')
-        ? { sha256: asset.digest.slice('sha256:'.length) }
-        : {}),
-    }));
-  const asset = selectRuntimeAsset(assets, platform, arch);
-  if (!asset)
+  }>;
+  let release: (typeof releases)[number] | undefined;
+  let asset: RuntimeAsset | undefined;
+  for (const candidate of Array.isArray(releases) ? releases : []) {
+    const assets: RuntimeAsset[] = (candidate.assets ?? [])
+      .filter((entry) => entry.name && entry.browser_download_url)
+      .map((entry) => ({
+        name: entry.name as string,
+        downloadUrl: entry.browser_download_url as string,
+        ...(typeof entry.size === 'number' ? { sizeBytes: entry.size } : {}),
+        ...(entry.digest?.startsWith('sha256:')
+          ? { sha256: entry.digest.slice('sha256:'.length) }
+          : {}),
+      }));
+    asset = selectRuntimeAsset(assets, platform, arch);
+    if (asset) {
+      release = candidate;
+      break;
+    }
+  }
+  if (!asset || !release)
     throw new Error(
-      `The latest llama.cpp release has no ${wanted.label} download. ` +
+      `No recent llama.cpp release has a ${wanted.label} download. ` +
         'Install llama.cpp manually and set LLAMA_SERVER_PATH.',
     );
   if (!asset.downloadUrl.startsWith('https://github.com/ggml-org/llama.cpp/releases/download/'))

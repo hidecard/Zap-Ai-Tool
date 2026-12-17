@@ -165,6 +165,72 @@ export class LlamaServerRuntime implements ModelRuntime {
 
   async complete(prompt: string, options: CompletionOptions = {}): Promise<CompletionResult> {
     if (!this.process || !this.model) throw new Error('No GGUF model is loaded.');
+    // Chat endpoint, not raw /completion: catalog models are instruct
+    // models and need their GGUF chat template applied. Raw completion
+    // made Qwen2.5-Coder-1.5B continue the prompt instead of answering
+    // (verified with a real GGUF, 2026-12-17). llama-server applies the
+    // model's own template for /v1/chat/completions.
+    const signal = () =>
+      combineSignals(
+        options.signal,
+        AbortSignal.timeout(options.timeoutMs ?? this.options.requestTimeoutMs),
+      );
+    const response = await fetch(`${this.baseUrl}/v1/chat/completions`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      signal: signal(),
+      body: JSON.stringify({
+        messages: [{ role: 'user', content: prompt }],
+        max_tokens: options.maxTokens ?? 256,
+        temperature: options.temperature ?? 0.2,
+        top_p: options.topP ?? 0.95,
+        ...(options.stop === undefined ? {} : { stop: options.stop }),
+        stream: false,
+      }),
+    });
+    const raw = await response.text();
+    if (response.status === 404 || response.status === 501) {
+      // Very old llama-server without the OpenAI-compatible endpoint:
+      // fall back to raw completion rather than failing outright.
+      return this.completeRaw(prompt, options);
+    }
+    if (!response.ok)
+      throw new Error(
+        `llama-server completion failed (HTTP ${response.status}): ${raw.slice(0, 2_000)}`,
+      );
+    let payload: {
+      choices?: Array<{ message?: { content?: unknown; reasoning_content?: unknown } }>;
+      usage?: { completion_tokens?: unknown };
+      timings?: unknown;
+    };
+    try {
+      payload = JSON.parse(raw) as typeof payload;
+    } catch {
+      throw new Error(`llama-server returned invalid JSON: ${raw.slice(0, 2_000)}`);
+    }
+    // Reasoning models (DeepSeek R1 distills) put thinking in
+    // reasoning_content and leave content empty until they finish; with a
+    // small token budget content can be '' — surface the reasoning rather
+    // than an empty answer (verified with a real GGUF, 2026-12-17).
+    const message = payload.choices?.[0]?.message;
+    const content =
+      typeof message?.content === 'string' && message.content.trim()
+        ? message.content
+        : message?.reasoning_content;
+    if (typeof content !== 'string')
+      throw new Error('llama-server response did not contain completion content.');
+    return {
+      content,
+      ...(typeof payload.usage?.completion_tokens === 'number'
+        ? { tokensPredicted: payload.usage.completion_tokens }
+        : {}),
+      ...(payload.timings !== null && typeof payload.timings === 'object'
+        ? { timings: payload.timings as Record<string, unknown> }
+        : {}),
+    };
+  }
+
+  private async completeRaw(prompt: string, options: CompletionOptions): Promise<CompletionResult> {
     const response = await fetch(`${this.baseUrl}/completion`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

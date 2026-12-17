@@ -5,9 +5,9 @@
  * values were read from the source repositories' file listings on
  * 2026-12-17; where a checksum could not be verified from the source it is
  * omitted and the download is validated by GGUF header inspection instead
- * (see `downloadCatalogModel`). A catalog entry is NOT a compatibility
- * test: the Llama/DeepSeek/Qwen matrix in docs/llama-runtime.md still
- * needs real files run through llama-server.
+ * (see `downloadCatalogModel`). Qwen 1.5B, DeepSeek 1.5B, and Llama 3.2
+ * 3B entries were verified with real files on 2026-12-17
+ * (docs/model-compatibility.md); Qwen 3B/7B are not yet tested.
  */
 export interface CatalogModel {
   id: string;
