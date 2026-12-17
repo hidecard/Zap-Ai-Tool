@@ -26,12 +26,12 @@
 - [x] Implement the model settings dropdown in the desktop renderer.
 - [x] Implement safe unload/load lifecycle for switching models.
 - [x] Add model runtime health checks and actionable error state.
-- [ ] Test with Llama, DeepSeek, and Qwen-compatible GGUF models.
+- [x] Test with Llama, DeepSeek, and Qwen-compatible GGUF models. (2026-12-17: Qwen2.5 Coder 1.5B, DeepSeek R1 Distill Qwen 1.5B, and Llama 3.2 3B Q4_K_M downloaded, SHA-verified, loaded, and completed through llama-server; Qwen 3B/7B still untested. See docs/model-compatibility.md.)
 - [x] Connect the local `llama-server` backend with model load, health, and completion APIs.
 - [x] Allow selecting a GGUF file directly from Downloads or any local folder.
 - [x] Inspect GGUF metadata and family compatibility without loading weights (`npm run models:check`).
 
-> The llama.cpp `llama-server` adapter and an opt-in real-GGUF smoke test are implemented. A tiny Llama3-compatible GGUF has been validated locally. The three-family compatibility matrix still needs real files: `src/gguf.ts` recognizes `llama`, `qwen2`, `qwen3`, `qwen2moe`, and `deepseek2`, and `docs/llama-runtime.md` records how to fill in each row with `npm run models:check` plus the real-GGUF test.
+> Real-GGUF matrix run 2026-12-17 (docs/model-compatibility.md): Qwen/DeepSeek/Llama catalog files loaded and completed on Linux x64 CPU llama.cpp b13404. It found and fixed four bugs: guided install querying `releases/latest` (now scans for the first b-build with binaries; macOS Intel no longer published upstream), archive extraction refusing official `.so` symlinks, raw `/completion` prompting without the chat template (now `/v1/chat/completions`), and reasoning models returning empty `content`. Build/Agent quality at 1.5B on a throttled CPU is weak (no-op hunk rejected; agent action timeout); Qwen 3B/7B and Windows/macOS installs remain unverified.
 
 ## Phase 3 — Workspace & Context
 
@@ -105,7 +105,7 @@
 - [x] Guided llama-server install from official ggml-org/llama.cpp GitHub releases (Windows x64, Linux x64/arm64, macOS arm64/x64 CPU builds), GitHub digest verification when present, zip-slip/symlink-safe extraction into the per-user runtime folder, manual-install guidance where no prebuilt is known.
 - [x] Settings one-click setup panel wiring runtime install, catalog download/resume, progress, and cancellation through the preload bridge.
 
-> A catalog entry is not a compatibility test. The Phase 2 item "Test with Llama, DeepSeek, and Qwen-compatible GGUF models" stays open until real files from each family have produced completions through llama-server (see docs/llama-runtime.md). Guided install picks CPU builds on purpose; GPU builds remain a manual choice.
+> A catalog entry is not a compatibility test. Real files from each family produced completions through llama-server on 2026-12-17 (see docs/model-compatibility.md); Qwen 3B/7B remain untested. Guided install picks CPU builds on purpose; GPU builds remain a manual choice.
 
 ## Phase 9 — Repo map / smart context
 
@@ -117,7 +117,7 @@
 - [x] Benchmark entries for repo index build and smart-context query (`npm run benchmark`), plus a generated 500-file index+query test.
 - [x] CI-on-push workflow prepared (`.github/workflows/ci.yml`: format, type-check, test, build on Ubuntu + Windows for pushes to main and pull requests). Workflow files must be uploaded through the GitHub web UI; the connector route returns 403 for workflow paths.
 
-> Ranking is lexical (BM25), not semantic — there are no embeddings and no network calls. Whether smart context improves real model answers has not been measured yet; fixture tests prove deterministic selection only. The Phase 2 real-GGUF compatibility matrix item stays open.
+> Ranking is lexical (BM25), not semantic — there are no embeddings and no network calls. Whether smart context improves real model answers has not been measured yet; fixture tests prove deterministic selection only. Real-GGUF matrix: see docs/model-compatibility.md.
 
 ## Phase 10 — @file mentions + slash commands
 
