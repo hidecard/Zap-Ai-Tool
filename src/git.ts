@@ -15,8 +15,22 @@ export interface GitStatusEntry {
   /** Path relative to the workspace root. */
   path: string;
   status: GitChangeStatus;
+  /** Index differs from HEAD (or the file is newly added to the index). */
   staged: boolean;
+  /** Working tree differs from the index (or the file is untracked). */
+  unstaged: boolean;
+  /** Secret/credential/build path: shown for warning, never stageable here. */
+  protected: boolean;
   originalPath?: string;
+}
+
+export interface GitCommitResult {
+  /** Full SHA of the new commit. */
+  commit: string;
+  /** First line of the commit message. */
+  summary: string;
+  /** Workspace-relative paths that were committed. */
+  files: string[];
 }
 
 export interface GitSnapshot {
@@ -56,7 +70,15 @@ function gitEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+function gitErrorMessage(error: unknown): string {
+  if (error && typeof error === 'object' && 'stderr' in error && error.stderr)
+    return String(error.stderr).trim();
+  if (error && typeof error === 'object' && 'stdout' in error && error.stdout)
+    return String(error.stdout).trim();
+  return error instanceof Error ? error.message : String(error);
+}
+
+async function git(cwd: string, args: string[], timeoutMs = GIT_TIMEOUT_MS): Promise<string> {
   const { stdout } = await run(
     process.platform === 'win32' ? 'git.exe' : 'git',
     [
@@ -72,7 +94,7 @@ async function git(cwd: string, args: string[]): Promise<string> {
       `safe.directory=${cwd.replaceAll('\\', '/')}`,
       ...args,
     ],
-    { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
+    { env: gitEnv(), timeout: timeoutMs, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
   );
   return stdout;
 }
@@ -142,6 +164,7 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
       const code = field.slice(0, 2);
       const repoPath = field.slice(3);
       const staged = code[0] !== ' ' && code[0] !== '?';
+      const unstaged = code[1] !== ' ';
       const status = mapStatus(code);
       let originalPath: string | undefined;
       let target = repoPath;
@@ -150,11 +173,13 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
         index += 1;
       }
       const workspacePath = normalizeWorkspacePath(repositoryRoot, canonicalWorkspace, target);
-      if (!workspacePath || isProtectedWorkspacePath(workspacePath)) continue;
+      if (!workspacePath) continue;
       entries.push({
         path: workspacePath,
         status,
         staged,
+        unstaged,
+        protected: isProtectedWorkspacePath(workspacePath),
         ...(originalPath
           ? {
               originalPath:
@@ -170,13 +195,7 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
       repositoryRoot,
       ...(branch === undefined ? {} : { branch }),
       entries: [],
-      message: `git status failed: ${
-        error && typeof error === 'object' && 'stderr' in error && error.stderr
-          ? String(error.stderr).trim()
-          : error instanceof Error
-            ? error.message
-            : String(error)
-      }`,
+      message: `git status failed: ${gitErrorMessage(error)}`,
     };
   }
 
@@ -257,7 +276,7 @@ export async function readGitFileDiff(
   const status = await readGitStatus(workspaceRoot);
   if (!status.available || !status.repositoryRoot) return undefined;
   const entry = status.entries.find((candidate) => candidate.path === workspacePath);
-  if (!entry) return undefined;
+  if (!entry || entry.protected) return undefined;
   let before = '';
   if (entry.status !== 'untracked' && entry.status !== 'added') {
     // A renamed file's committed content lives under its original path.
@@ -284,4 +303,152 @@ export async function readGitFileDiff(
       isNew: entry.status === 'untracked' || entry.status === 'added',
     },
   };
+}
+
+/**
+ * Validates a workspace-relative path for a git write operation. Returns the
+ * normalized forward-slash path, or undefined when it is empty, absolute, a
+ * drive path, or escapes the workspace via `..`.
+ */
+export function validateGitWritePath(path: string): string | undefined {
+  if (!path || path.includes('\0')) return undefined;
+  const normalized = path.replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return undefined;
+  if (normalized.split('/').some((segment) => segment === '..' || segment === '')) return undefined;
+  return normalized;
+}
+
+async function requireStatus(workspaceRoot: string): Promise<GitSnapshot> {
+  const status = await readGitStatus(workspaceRoot);
+  if (!status.available) throw new Error(status.message ?? 'This folder is not a Git repository.');
+  return status;
+}
+
+function checkedEntries(
+  status: GitSnapshot,
+  paths: string[],
+  action: 'stage' | 'unstage',
+): GitStatusEntry[] {
+  if (paths.length === 0) throw new Error(`No files selected to ${action}.`);
+  const entries: GitStatusEntry[] = [];
+  for (const raw of paths) {
+    const path = validateGitWritePath(raw);
+    if (!path) throw new Error(`Refusing to ${action} a path outside the workspace: ${raw}`);
+    const entry = status.entries.find((candidate) => candidate.path === path);
+    // Only paths git itself reports (ignore rules already applied) may be
+    // written; an ignored or unknown path is refused, never force-added.
+    if (!entry)
+      throw new Error(`Refusing to ${action} ${path}: not a changed file in this workspace.`);
+    if (entry.status === 'conflicted')
+      throw new Error(`Refusing to ${action} ${path}: resolve the merge conflict first.`);
+    if (action === 'stage' && entry.protected)
+      throw new Error(
+        `Refusing to stage protected file ${path} (secret/credential/build path). Stage it outside Zap only if you are certain.`,
+      );
+    entries.push(entry);
+  }
+  return entries;
+}
+
+function pathspecs(entries: GitStatusEntry[]): string[] {
+  const specs: string[] = [];
+  for (const entry of entries) {
+    specs.push(entry.path);
+    // Staging/unstaging a rename must move both sides or git records a copy
+    // plus a dangling deletion.
+    if (entry.originalPath) {
+      const original = validateGitWritePath(entry.originalPath);
+      if (original && original !== entry.path) specs.push(original);
+    }
+  }
+  return specs;
+}
+
+/**
+ * Stages the given changed files (`git add -- <paths>`, argument array, no
+ * shell). Protected paths and paths git does not report as changed (ignored
+ * files included) are refused. Returns the refreshed status.
+ */
+export async function stageGitPaths(workspaceRoot: string, paths: string[]): Promise<GitSnapshot> {
+  const status = await requireStatus(workspaceRoot);
+  const entries = checkedEntries(status, paths, 'stage');
+  try {
+    await git(workspaceRoot, ['add', '--', ...pathspecs(entries)]);
+  } catch (error) {
+    throw new Error(`git add failed: ${gitErrorMessage(error)}`);
+  }
+  return readGitStatus(workspaceRoot);
+}
+
+/**
+ * Unstages the given files (`git reset -q -- <paths>`, which also works
+ * before the first commit). Unstaging a protected file is allowed — it is
+ * the safe direction. Returns the refreshed status.
+ */
+export async function unstageGitPaths(
+  workspaceRoot: string,
+  paths: string[],
+): Promise<GitSnapshot> {
+  const status = await requireStatus(workspaceRoot);
+  const entries = checkedEntries(status, paths, 'unstage');
+  try {
+    await git(workspaceRoot, ['reset', '-q', '--', ...pathspecs(entries)]);
+  } catch (error) {
+    throw new Error(`git reset failed: ${gitErrorMessage(error)}`);
+  }
+  return readGitStatus(workspaceRoot);
+}
+
+const GIT_COMMIT_TIMEOUT_MS = 120_000;
+const MAX_COMMIT_MESSAGE_CHARS = 5_000;
+
+/**
+ * Commits exactly what is staged, after the caller's explicit confirmation.
+ * `confirmedPaths` is the staged set the user saw in the confirm dialog; if
+ * the index changed since, the commit is refused instead of silently
+ * committing something else. No amend, no --no-verify (hooks run), no push.
+ * A staged protected file refuses the whole commit.
+ */
+export async function commitGit(
+  workspaceRoot: string,
+  message: string,
+  confirmedPaths: string[],
+): Promise<GitCommitResult> {
+  const trimmed = message.trim();
+  if (!trimmed) throw new Error('Commit message is empty.');
+  if (trimmed.length > MAX_COMMIT_MESSAGE_CHARS)
+    throw new Error(`Commit message is too long (max ${MAX_COMMIT_MESSAGE_CHARS} characters).`);
+  if (trimmed.includes('\0')) throw new Error('Commit message contains a NUL byte.');
+
+  const status = await requireStatus(workspaceRoot);
+  const staged = status.entries.filter((entry) => entry.staged);
+  if (staged.length === 0) throw new Error('Nothing is staged to commit.');
+  const protectedStaged = staged.filter((entry) => entry.protected);
+  if (protectedStaged.length > 0)
+    throw new Error(
+      `Refusing to commit protected file(s): ${protectedStaged.map((entry) => entry.path).join(', ')}. Unstage them first.`,
+    );
+  const conflicted = staged.filter((entry) => entry.status === 'conflicted');
+  if (conflicted.length > 0)
+    throw new Error(
+      `Refusing to commit with unresolved conflicts: ${conflicted.map((entry) => entry.path).join(', ')}.`,
+    );
+
+  const stagedPaths = staged.map((entry) => entry.path).sort();
+  const confirmed = confirmedPaths
+    .map((path) => validateGitWritePath(path))
+    .filter((path): path is string => path !== undefined)
+    .sort();
+  if (JSON.stringify(stagedPaths) !== JSON.stringify(confirmed))
+    throw new Error(
+      'Staged files changed since confirmation. Review the staged list and confirm again.',
+    );
+
+  try {
+    await git(workspaceRoot, ['commit', '-m', trimmed], GIT_COMMIT_TIMEOUT_MS);
+  } catch (error) {
+    throw new Error(`git commit failed: ${gitErrorMessage(error)}`);
+  }
+  const commit = (await git(workspaceRoot, ['rev-parse', 'HEAD'])).trim();
+  return { commit, summary: trimmed.split(/\r?\n/)[0] ?? trimmed, files: stagedPaths };
 }
