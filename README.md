@@ -19,7 +19,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 - Project instructions (`ZAP.md`) and ignore patterns (`.zapignore`) are editable in Settings and rebuilt into context on save.
 - A real editor view that loads the selected file from disk, with a manual edit mode (Ctrl+S to save, Esc to cancel) written through the same backup/rollback boundary as AI changes.
 - Full-text project search with match-case and regex options, grouped results, and click-to-jump line navigation.
-- Git integration in Source Control: working-tree status from `git status --porcelain` plus a read-only HEAD-versus-disk diff per file.
+- Git integration in Source Control: working-tree status from `git status --porcelain`, a HEAD-versus-disk diff per file, per-file stage/unstage checkboxes, and an approve-gated commit (confirm dialog lists the exact staged files and message; the commit is refused if the index changed since). Protected files (`.env`, credentials, keys) cannot be staged in Zap and block a commit if staged outside it. Hooks run; there is no amend/force/push. See [`docs/git-write.md`](./docs/git-write.md).
 - Ask mode sends the selected file content to the local model; Build mode includes the selected file plus a few relevant files, then can draft a bounded multi-file change or new file.
 - Smart context: a cached repo index (symbols + imports per file) ranks files for each prompt with BM25 over path, symbol, import, and content tokens, plus import-graph and test-intent boosts. The Smart context panel shows which files will be sent, their score, and why they matched, and lets you remove a file before sending. Ask, Build, and Agent all receive a compact repo map of the top-ranked files. Protected paths (secrets, credentials, dependencies, build output) are never indexed. See [`docs/smart-context.md`](./docs/smart-context.md).
 - Prompt syntax: type `@` to force-include a project file in context (fuzzy picker, removable chips, budget-counted, protected paths refused with the reason shown), and start a prompt with `/explain`, `/fix`, `/test`, `/refactor`, or `/docs` for a templated request about the selected file. Unknown commands are reported and not sent. See [`docs/prompt-commands.md`](./docs/prompt-commands.md).
@@ -40,7 +40,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 
 - Build mode is bounded to eight changed files per request and needs an existing file selected to start. It does not run tools; use Agent mode for bounded read/terminal/proposal steps.
 - Patch application writes each approved file with a single atomic replacement (deletions remove the file); the partial-patch format narrows what the model must generate, and hunk selection narrows _what_ is written.
-- Git integration is read-only: Zap shows status and diffs but does not stage, commit, or push.
+- Git write is stage/unstage/commit only, each step user-confirmed; Zap never pushes, amends, or bypasses hooks.
 - The terminal safety checks are defense-in-depth, not a real sandbox. Commands execute with the user's account and can affect anything that account can access; the allow-list restricts _which_ commands may run, not what a command can do.
 - The model compatibility matrix (Llama, DeepSeek, Qwen) is still unverified beyond one small Llama3-compatible GGUF.
 - The application is not code-signed yet, so Windows SmartScreen may show an unknown-publisher warning.

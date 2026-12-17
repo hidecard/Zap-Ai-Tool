@@ -140,3 +140,9 @@
 - [x] Optional user-configured test command (persisted setting) run after each applied patch through the existing terminal policy (blocked patterns, allow-list, approval prompt, timeout/output caps); failures are summarized (ANSI stripped, tail-capped) and fed back for a fix iteration.
 - [x] Max iterations configurable 1–5 (default 3); clear stop conditions (tests pass, no test command, limit reached, cancel/Stop mid-run including open gates); timeline UI with plan-step status, iteration count, and test results.
 - [x] Pure state-machine helpers (`src/agentV2.ts`) with fake-model/fake-runner tests: plan parse, edit/cancel, test-pass stop, test-fail loop, iteration limit, patch-reject feedback, disallowed test command; docs in `docs/agent-v2.md`.
+
+## Phase 13 — Approve-gated Git stage/commit
+
+- [x] Source Control checkboxes stage/unstage per file (`git add`/`git reset` argument arrays, no shell, same env/`safe.directory`/`git.exe` handling as status); staged-then-edited files show `STAGED+EDITED` and re-stage the newer version.
+- [x] Commit message input with model suggestion from staged paths/statuses only (no file contents) plus deterministic local fallback; commit requires a confirm dialog listing the exact staged files and message, and the backend refuses if the index changed since confirmation.
+- [x] Guardrails: protected paths (`.env`, credentials, keys, build output) cannot be staged in Zap, warn and block commit when staged outside it, unstage allowed; only git-reported changed paths inside the workspace (ignored files never force-added, traversal/absolute refused); conflicts refused; hooks run (never `--no-verify`), no amend/force/push; docs in `docs/git-write.md`.
