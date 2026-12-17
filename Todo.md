@@ -125,3 +125,10 @@
 - [x] Protected-path boundary for mentions: secrets, credentials, dependencies, build output, human-owned project config, and binary files are refused with the reason shown; unindexed mentions are reported, never silently dropped.
 - [x] Slash commands `/explain`, `/fix`, `/test`, `/refactor`, `/docs` with picker UI and one template module; text after the command (including @mentions) becomes the request focus; unknown commands are reported with the available list and not sent.
 - [x] Pure parser module (`src/promptCommands.ts`) shared by renderer, main process, and tests; docs in `docs/prompt-commands.md`.
+
+## Phase 11 — Partial patches (unified diff)
+
+- [x] Unified-diff proposal format for Build and Agent (`{"patch": "..."}`, raw, or ```diff-fenced), preferred in prompts for small/localized changes; whole-file JSON kept for new files and near-total rewrites; mixing formats refused.
+- [x] Strict pure parser/applier (`src/unifiedDiff.ts`): workspace-confined paths, protected/project-config refusal, max 8 files / 32 hunks per file / 64 total, exact context matching with unique-offset search, ambiguous or mismatched context rejects the whole patch with a clear reason, no partial apply.
+- [x] Create/delete via `/dev/null` (deletion is a real file removal with backup/rollback; partial hunk selection turns it back into an edit), renames refused with delete-plus-create guidance, `\ No newline at end of file` and CRLF round-trip.
+- [x] Patch results are ordinary reviewed diffs: existing hunk review, transactional apply, backup and rollback reused; docs in `docs/partial-patches.md`.

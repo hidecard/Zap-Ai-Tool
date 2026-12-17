@@ -4,7 +4,7 @@
 
 ## Overview
 
-Zap Ai Tool is an Electron application for browsing a local project, asking questions about the selected file, and drafting changes with a local model. Build mode proposes whole-file replacements for up to eight existing or new files. The new Agent mode runs a bounded local-model loop: it can read a few relevant project files, optionally request permission to run a terminal command, use that command's result to continue, and prepare changes for human review. Neither mode writes files before the user reviews and approves the proposal. Approved patches are applied transactionally, backed up, and can be rolled back from Approved Changes.
+Zap Ai Tool is an Electron application for browsing a local project, asking questions about the selected file, and drafting changes with a local model. Build mode proposes unified-diff partial patches (preferred for small changes) or whole-file replacements for up to eight existing or new files. The new Agent mode runs a bounded local-model loop: it can read a few relevant project files, optionally request permission to run a terminal command, use that command's result to continue, and prepare changes for human review. Neither mode writes files before the user reviews and approves the proposal. Approved patches are applied transactionally, backed up, and can be rolled back from Approved Changes.
 
 A user-invoked terminal is available in the selected project. Commands run only after the user presses **Run**, in the selected workspace, as the current OS account. Review commands before running them.
 
@@ -25,6 +25,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 - Prompt syntax: type `@` to force-include a project file in context (fuzzy picker, removable chips, budget-counted, protected paths refused with the reason shown), and start a prompt with `/explain`, `/fix`, `/test`, `/refactor`, or `/docs` for a templated request about the selected file. Unknown commands are reported and not sent. See [`docs/prompt-commands.md`](./docs/prompt-commands.md).
 - Agent mode uses a bounded task loop with structured model actions, up to four protected workspace-file reads, at most two terminal command proposals (each shown in a native approval dialog), up to eight reviewed file changes, three self-correction attempts, and a three-minute execution budget. A command is not run if the budget expires while its approval dialog is waiting.
 - The Agent streams typed progress events (step, tool call, approval prompt, revision, cancellation) to the panel and Output log, and the user can **Stop** an in-flight task; cancellation aborts the model request, any running command, and the task loop.
+- Partial patches: Build and Agent prefer a unified diff (`{"patch":"--- a/...\n+++ b/...\n@@ ..."}`, raw or ```diff-fenced also accepted) for small changes. Context must match the current file exactly (unique offset search when line numbers drift); any mismatch rejects the whole patch with the reason, nothing is partially applied. `--- /dev/null` creates, `+++ /dev/null` deletes, renames are refused with guidance. Whole-file JSON remains for new files and near-total rewrites. See [`docs/partial-patches.md`](./docs/partial-patches.md).
 - Review dialog shows a side-by-side line diff with selectable hunks. Only the files and hunks you keep are narrowed into the patch that is applied.
 - Model context and change proposals share protected-path checks for environment files, package/cloud credentials, private keys, repository metadata, backups, dependencies, and build output. Project instruction files (`ZAP.md`, `.zapignore`) are human-owned and cannot be patched by a model proposal.
 - Reviewed changes and manual saves are applied transactionally with stale-file checks, backups, and an Undo action.
@@ -36,8 +37,8 @@ A user-invoked terminal is available in the selected project. Commands run only 
 
 ## Current limitations
 
-- Build mode is bounded to eight whole-file changes per request and needs an existing file selected to start. It does not run tools; use Agent mode for bounded read/terminal/proposal steps.
-- Review and patch application still replace whole files. Hunk selection narrows _what_ is written, but writing uses a single atomic file replacement per file rather than partial line patching.
+- Build mode is bounded to eight changed files per request and needs an existing file selected to start. It does not run tools; use Agent mode for bounded read/terminal/proposal steps.
+- Patch application writes each approved file with a single atomic replacement (deletions remove the file); the partial-patch format narrows what the model must generate, and hunk selection narrows _what_ is written.
 - Git integration is read-only: Zap shows status and diffs but does not stage, commit, or push.
 - The terminal safety checks are defense-in-depth, not a real sandbox. Commands execute with the user's account and can affect anything that account can access; the allow-list restricts _which_ commands may run, not what a command can do.
 - The model compatibility matrix (Llama, DeepSeek, Qwen) is still unverified beyond one small Llama3-compatible GGUF.
