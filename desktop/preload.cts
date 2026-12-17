@@ -15,6 +15,7 @@ import type { WorkspaceConfig } from '../src/workspace.js';
 import type { TerminalResult } from '../src/tools.js';
 import type { SetupProgress, SetupState } from '../src/setup.js';
 import type { ContextPreview } from '../src/repoMap.js';
+import type { PatchReviewDecision, PlanDecision } from '../src/agentV2.js';
 
 const zap = {
   listModels: (): Promise<{ models: ModelDescriptor[]; state: ModelManagerState }> =>
@@ -29,6 +30,10 @@ const zap = {
   runAgentTask: (rootPath: string, instruction: string): Promise<AgentRunResult> =>
     ipcRenderer.invoke('agent:run', rootPath, instruction),
   cancelAgentTask: (): Promise<{ cancelled: boolean }> => ipcRenderer.invoke('agent:cancel'),
+  agentDecision: (
+    kind: 'plan' | 'patch',
+    decision: PlanDecision | PatchReviewDecision,
+  ): Promise<{ accepted: boolean }> => ipcRenderer.invoke('agent:decision', kind, decision),
   onAgentProgress: (listener: (event: AgentProgressEvent) => void): (() => void) => {
     const handler = (_event: IpcRendererEvent, payload: AgentProgressEvent): void =>
       listener(payload);

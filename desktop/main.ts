@@ -36,6 +36,7 @@ import {
 import { getRepoIndex } from '../src/repoIndex.js';
 import { selectContext, type ContextPreview } from '../src/repoMap.js';
 import { expandPrompt, mentionedPaths, SLASH_COMMANDS } from '../src/promptCommands.js';
+import type { PatchReviewDecision, PlanDecision } from '../src/agentV2.js';
 
 const distributionDirectory = fileURLToPath(new URL('..', import.meta.url));
 const projectDirectory = fileURLToPath(new URL('../..', import.meta.url));
@@ -67,6 +68,11 @@ let runtime: CompletionRuntime = buildRuntime();
 let modelManager = new ModelManager(runtime);
 
 const agentControllers = new Map<number, AbortController>();
+/** Agent v2: renderer answers plan/patch-review gates through agent:decision. */
+const agentDecisions = new Map<
+  number,
+  { kind: 'plan' | 'patch'; resolve: (decision: PlanDecision | PatchReviewDecision) => void }
+>();
 const terminalControllers = new Map<number, AbortController>();
 const searchControllers = new Map<number, AbortController>();
 const setupControllers = new Map<number, AbortController>();
@@ -262,6 +268,22 @@ ipcMain.handle('agent:run', async (event, rootPath: string, instruction: string)
         });
       },
       ...(appSettings.terminalPolicy ? { terminalPolicy: appSettings.terminalPolicy } : {}),
+      ...(appSettings.agentTestCommand ? { testCommand: appSettings.agentTestCommand } : {}),
+      ...(appSettings.agentMaxIterations ? { maxIterations: appSettings.agentMaxIterations } : {}),
+      approvePlan: () =>
+        new Promise<PlanDecision>((resolveDecision) => {
+          agentDecisions.set(sender.id, {
+            kind: 'plan',
+            resolve: (decision) => resolveDecision(decision as PlanDecision),
+          });
+        }),
+      reviewPatch: () =>
+        new Promise<PatchReviewDecision>((resolveDecision) => {
+          agentDecisions.set(sender.id, {
+            kind: 'patch',
+            resolve: (decision) => resolveDecision(decision as PatchReviewDecision),
+          });
+        }),
     });
     if (!activeWorkspaceDirectory || resolve(rootPath) !== resolve(activeWorkspaceDirectory)) {
       return {
@@ -275,12 +297,31 @@ ipcMain.handle('agent:run', async (event, rootPath: string, instruction: string)
   } finally {
     agentTaskRunning = false;
     agentControllers.delete(sender.id);
+    agentDecisions.delete(sender.id);
   }
 });
+
+ipcMain.handle(
+  'agent:decision',
+  async (event, kind: 'plan' | 'patch', decision: PlanDecision | PatchReviewDecision) => {
+    const pending = agentDecisions.get(event.sender.id);
+    if (!pending || pending.kind !== kind) return { accepted: false };
+    agentDecisions.delete(event.sender.id);
+    pending.resolve(decision);
+    return { accepted: true };
+  },
+);
 
 ipcMain.handle('agent:cancel', async (event) => {
   const controller = agentControllers.get(event.sender.id);
   if (!controller) return { cancelled: false };
+  const pending = agentDecisions.get(event.sender.id);
+  if (pending) {
+    agentDecisions.delete(event.sender.id);
+    pending.resolve(
+      pending.kind === 'plan' ? { approved: false } : { applied: false, feedback: 'Cancelled.' },
+    );
+  }
   controller.abort();
   const terminalController = terminalControllers.get(event.sender.id);
   terminalController?.abort();
