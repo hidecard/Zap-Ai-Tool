@@ -309,6 +309,47 @@ test('archive extraction blocks zip-slip and link entries', async () => {
   assert.ok(extracted[0]?.endsWith('llama-server.exe'));
   assert.equal(await readFile(extracted[0] as string, 'utf8'), 'MZ fake');
 
+  // Official tarballs symlink libllama-common.so -> .so.<build>: internal
+  // relative links extract, escaping links refuse.
+  const linkTarPath = join(root, 'links.tar.gz');
+  await writeFile(
+    linkTarPath,
+    gzipSync(
+      buildTar([
+        { name: 'llama-b1/libllama.so.1', data: Buffer.from('lib'), mode: 0o644 },
+        {
+          name: 'llama-b1/libllama.so',
+          data: Buffer.alloc(0),
+          mode: 0o777,
+          type: '2',
+          link: 'libllama.so.1',
+        },
+      ]),
+    ),
+  );
+  const linkWritten = await extractRuntimeArchive(linkTarPath, join(root, 'link-out'));
+  assert.equal(linkWritten.length, 2);
+  assert.equal(await readFile(join(root, 'link-out', 'llama-b1', 'libllama.so'), 'utf8'), 'lib');
+  const evilTarPath = join(root, 'evil-links.tar.gz');
+  await writeFile(
+    evilTarPath,
+    gzipSync(
+      buildTar([
+        {
+          name: 'llama-b1/evil.so',
+          data: Buffer.alloc(0),
+          mode: 0o777,
+          type: '2',
+          link: '../../etc/passwd',
+        },
+      ]),
+    ),
+  );
+  await assert.rejects(
+    () => extractRuntimeArchive(evilTarPath, join(root, 'evil-out')),
+    /outside the install folder/,
+  );
+
   const adsPath = join(root, 'ads.zip');
   await writeFile(adsPath, buildZip([{ name: 'llama-server.exe:hidden', data: Buffer.from('x') }]));
   await assert.rejects(() => extractRuntimeArchive(adsPath, join(root, 'ads-out')), /unsafe/);
@@ -337,17 +378,23 @@ test('detects an installed runtime and installs from official releases only', as
   const fetchImpl = (async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes('api.github.com')) {
-      return Response.json({
-        tag_name: 'b9999',
-        assets: [
-          {
-            name: assetName,
-            browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/b9999/${assetName}`,
-            size: archive.length,
-            digest: `sha256:${digest}`,
-          },
-        ],
-      });
+      // Real upstream shape (2026-12-17): the newest release can be a
+      // versioned announcement with no binaries; the b-build after it
+      // carries them. The installer must skip the announcement.
+      return Response.json([
+        { tag_name: 'v9.9.9', assets: [{ name: 'nightly-tag.txt', browser_download_url: 'x' }] },
+        {
+          tag_name: 'b9999',
+          assets: [
+            {
+              name: assetName,
+              browser_download_url: `https://github.com/ggml-org/llama.cpp/releases/download/b9999/${assetName}`,
+              size: archive.length,
+              digest: `sha256:${digest}`,
+            },
+          ],
+        },
+      ]);
     }
     return new Response(new Uint8Array(archive), {
       status: 200,
@@ -434,14 +481,17 @@ function buildZip(entries: Array<{ name: string; data: Buffer }>): Buffer {
   return Buffer.concat([...locals, ...centrals, eocd]);
 }
 
-function buildTar(entries: Array<{ name: string; data: Buffer; mode: number }>): Buffer {
+function buildTar(
+  entries: Array<{ name: string; data: Buffer; mode: number; type?: string; link?: string }>,
+): Buffer {
   const parts: Buffer[] = [];
   for (const entry of entries) {
     const header = Buffer.alloc(512);
     header.write(entry.name, 0, 100, 'utf8');
     header.write(entry.mode.toString(8).padStart(7, '0') + '\0', 100, 8, 'utf8');
     header.write(entry.data.length.toString(8).padStart(11, '0') + '\0', 124, 12, 'utf8');
-    header.write('0', 156, 1, 'utf8');
+    header.write(entry.type ?? '0', 156, 1, 'utf8');
+    if (entry.link) header.write(entry.link, 157, 100, 'utf8');
     header.write('ustar\0', 257, 6, 'utf8');
     parts.push(header, entry.data);
     const padding = (512 - (entry.data.length % 512)) % 512;

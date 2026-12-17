@@ -438,7 +438,7 @@ test('connects to a llama-server-compatible runtime process', async () => {
     `import http from 'node:http';
 const server = http.createServer((request, response) => {
   if (request.url === '/health') { response.writeHead(200, {'content-type': 'application/json'}); response.end('{"status":"ok"}'); return; }
-  if (request.url === '/completion') { response.setHeader('content-type', 'application/json'); let body = ''; request.on('data', chunk => body += chunk); request.on('end', () => response.end(JSON.stringify({content: ' fake completion', tokens_predicted: 2, timings: {predicted_ms: 1}}))); return; }
+  if (request.url === '/v1/chat/completions') { response.setHeader('content-type', 'application/json'); let body = ''; request.on('data', chunk => body += chunk); request.on('end', () => { const parsed = JSON.parse(body); if (parsed.messages?.[0]?.content !== 'hello') { response.writeHead(400); response.end('bad messages'); return; } response.end(JSON.stringify({choices: [{message: {content: ' fake completion'}}], usage: {completion_tokens: 2}, timings: {predicted_ms: 1}})); }); return; }
   response.writeHead(404); response.end();
 });
 const portIndex = process.argv.indexOf('--port');
