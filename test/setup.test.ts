@@ -291,8 +291,27 @@ test('archive extraction blocks zip-slip and link entries', async () => {
   );
   const written = await extractRuntimeArchive(tarPath, join(root, 'tar-out'));
   assert.equal(written.length, 1);
-  const info = await stat(written[0] as string);
-  assert.ok((info.mode & 0o111) !== 0, 'llama-server must be executable after extraction');
+  if (process.platform !== 'win32') {
+    // Windows has no executable bit to assert.
+    const info = await stat(written[0] as string);
+    assert.ok((info.mode & 0o111) !== 0, 'llama-server must be executable after extraction');
+  }
+
+  // A Windows zip extracts by content, whatever the file is named, and an
+  // NTFS alternate-data-stream entry name is refused.
+  const disguisedPath = join(root, 'runtime-download.bin');
+  await writeFile(
+    disguisedPath,
+    buildZip([{ name: 'llama-server.exe', data: Buffer.from('MZ fake') }]),
+  );
+  const extracted = await extractRuntimeArchive(disguisedPath, join(root, 'zip-out'));
+  assert.equal(extracted.length, 1);
+  assert.ok(extracted[0]?.endsWith('llama-server.exe'));
+  assert.equal(await readFile(extracted[0] as string, 'utf8'), 'MZ fake');
+
+  const adsPath = join(root, 'ads.zip');
+  await writeFile(adsPath, buildZip([{ name: 'llama-server.exe:hidden', data: Buffer.from('x') }]));
+  await assert.rejects(() => extractRuntimeArchive(adsPath, join(root, 'ads-out')), /unsafe/);
 });
 
 test('detects an installed runtime and installs from official releases only', async () => {
@@ -354,6 +373,29 @@ test('detects an installed runtime and installs from official releases only', as
     env: { PATH: '' },
   });
   assert.equal(detected.path, installed.status.path);
+});
+
+test('detects an extracted windows llama-server.exe without an executable bit', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'zap-runtime-win-'));
+  const runtimeDirectory = join(root, 'runtime');
+  const archivePath = join(root, 'llama-b9999-bin-win-cpu-x64.zip');
+  await writeFile(
+    archivePath,
+    buildZip([
+      { name: 'llama-server.exe', data: Buffer.from('MZ fake') },
+      { name: 'ggml.dll', data: Buffer.from('dll') },
+    ]),
+  );
+  await extractRuntimeArchive(archivePath, runtimeDirectory);
+  const detected = await detectLlamaServer({
+    runtimeDirectory,
+    platform: 'win32',
+    arch: 'x64',
+    env: { PATH: '' },
+  });
+  assert.equal(detected.found, true);
+  assert.equal(detected.source, 'installed');
+  assert.ok(detected.path?.endsWith('llama-server.exe'));
 });
 
 function buildZip(entries: Array<{ name: string; data: Buffer }>): Buffer {

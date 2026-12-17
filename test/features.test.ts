@@ -8,7 +8,7 @@ import type { AgentProgressEvent } from '../src/agentRunner.js';
 import { runAgentTask, type AgentRunnerOptions } from '../src/agentRunner.js';
 import type { FileDiff } from '../src/domain.js';
 import { applySelectedHunks, diffLines } from '../src/diff.js';
-import { readGitFileDiff, readGitStatus } from '../src/git.js';
+import { normalizeWorkspacePath, readGitFileDiff, readGitStatus } from '../src/git.js';
 import { HostedChatRuntime } from '../src/hostedRuntime.js';
 import { evaluateTerminalCommand, matchesCommandAllowList } from '../src/permissions.js';
 import {
@@ -407,15 +407,18 @@ test('applies the terminal allow-list policy to manual and agent commands', () =
 });
 
 test('withholds credentials and tokens from terminal child processes', () => {
-  const sandbox = buildSandboxEnvironment({
-    PATH: '/usr/bin',
-    HOME: '/home/alice',
-    SystemRoot: 'C:\\Windows',
-    OPENAI_API_KEY: 'secret-token',
-    AWS_SECRET_ACCESS_KEY: 'secret',
-    NPM_TOKEN: 'secret',
-    GITHUB_TOKEN: 'secret',
-  });
+  const sandbox = buildSandboxEnvironment(
+    {
+      PATH: '/usr/bin',
+      HOME: '/home/alice',
+      SystemRoot: 'C:\\Windows',
+      OPENAI_API_KEY: 'secret-token',
+      AWS_SECRET_ACCESS_KEY: 'secret',
+      NPM_TOKEN: 'secret',
+      GITHUB_TOKEN: 'secret',
+    },
+    'linux',
+  );
   assert.equal(sandbox.PATH, '/usr/bin');
   assert.equal(sandbox.HOME, '/home/alice');
   assert.equal(sandbox.OPENAI_API_KEY, undefined);
@@ -423,6 +426,55 @@ test('withholds credentials and tokens from terminal child processes', () => {
   assert.equal(sandbox.NPM_TOKEN, undefined);
   assert.equal(sandbox.GITHUB_TOKEN, undefined);
   assert.equal(sandbox.ZAP_SANDBOX, '1');
+});
+
+test('windows sandbox environment keeps Path casing and guarantees System32', () => {
+  const sandbox = buildSandboxEnvironment(
+    { Path: 'C:\\Tools', SystemRoot: 'C:\\Windows', GITHUB_TOKEN: 'secret' },
+    'win32',
+  );
+  assert.equal(sandbox.PATH, 'C:\\Tools;C:\\Windows\\System32');
+  assert.equal(sandbox.Path, sandbox.PATH);
+  assert.equal(sandbox.ComSpec, 'C:\\Windows\\System32\\cmd.exe');
+  assert.equal(sandbox.GITHUB_TOKEN, undefined);
+
+  const bare = buildSandboxEnvironment({}, 'win32');
+  assert.equal(bare.PATH, 'C:\\Windows\\System32');
+  assert.equal(bare.SystemRoot, 'C:\\Windows');
+});
+
+test('git paths normalize across windows slash and casing spellings', () => {
+  // git reports forward slashes; the picked workspace uses backslashes.
+  assert.equal(
+    normalizeWorkspacePath(
+      'C:/Users/runneradmin/AppData/Local/Temp/zap-git-1',
+      'C:\\Users\\runneradmin\\AppData\\Local\\Temp\\zap-git-1',
+      'tracked.ts',
+      'win32',
+    ),
+    'tracked.ts',
+  );
+  // Drive/segment casing differences must not drop every entry.
+  assert.equal(
+    normalizeWorkspacePath(
+      'c:/users/RunnerAdmin/project',
+      'C:\\Users\\runneradmin\\project',
+      'src/fresh.ts',
+      'win32',
+    ),
+    'src/fresh.ts',
+  );
+  // Workspace is a subfolder of the repository.
+  assert.equal(
+    normalizeWorkspacePath('C:/repo', 'C:\\repo\\app', 'app/src/index.ts', 'win32'),
+    'src/index.ts',
+  );
+  // Outside the workspace stays outside.
+  assert.equal(
+    normalizeWorkspacePath('C:/repo', 'C:\\repo\\app', 'other/secret.ts', 'win32'),
+    undefined,
+  );
+  assert.equal(normalizeWorkspacePath('/repo', '/repo/app', 'app/a.ts', 'linux'), 'a.ts');
 });
 
 test('validates and clamps settings patches', () => {
@@ -466,7 +518,7 @@ test('reads git status and a HEAD-versus-disk diff for a real repository', async
   await writeFile(join(root, 'fresh.ts'), 'export const fresh = true;\n');
 
   const status = await readGitStatus(root);
-  assert.equal(status.available, true);
+  assert.equal(status.available, true, status.message);
   assert.deepEqual(status.entries.map((entry) => `${entry.status}:${entry.path}`).sort(), [
     'modified:tracked.ts',
     'untracked:fresh.ts',
