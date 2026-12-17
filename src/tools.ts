@@ -95,11 +95,32 @@ const SANDBOX_KEEP = [
   'COLORTERM',
 ];
 
-export function buildSandboxEnvironment(base: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+export function buildSandboxEnvironment(
+  base: NodeJS.ProcessEnv = process.env,
+  platform: string = process.platform,
+): NodeJS.ProcessEnv {
   const environment: NodeJS.ProcessEnv = {};
-  for (const key of SANDBOX_KEEP) {
-    const value = base[key];
-    if (typeof value === 'string') environment[key] = value;
+  // Windows environment names are case-insensitive and arrive under
+  // spellings like `Path`/`SystemRoot`; match case-insensitively and keep
+  // the original spelling, or PATH silently disappears and cmd.exe answers
+  // every command with "The system cannot find the file specified."
+  const keep = new Set(SANDBOX_KEEP.map((key) => key.toLowerCase()));
+  for (const [key, value] of Object.entries(base)) {
+    if (typeof value === 'string' && keep.has(key.toLowerCase())) environment[key] = value;
+  }
+  if (platform === 'win32') {
+    const systemRoot = environment.SystemRoot ?? environment.windir ?? 'C:\\Windows';
+    environment.SystemRoot ??= systemRoot;
+    environment.windir ??= systemRoot;
+    environment.ComSpec ??= `${systemRoot}\\System32\\cmd.exe`;
+    environment.PATHEXT ??= '.COM;.EXE;.BAT;.CMD';
+    const system32 = `${systemRoot}\\System32`;
+    const currentPath = environment.PATH ?? environment.Path ?? '';
+    const segments = currentPath.split(';').filter(Boolean);
+    if (!segments.some((segment) => segment.toLowerCase() === system32.toLowerCase()))
+      segments.push(system32);
+    environment.PATH = segments.join(';');
+    environment.Path = environment.PATH;
   }
   environment.ZAP_SANDBOX = '1';
   environment.NO_COLOR = '1';
@@ -129,7 +150,10 @@ export async function runApprovedTerminal(
   return await new Promise((resolve, reject) => {
     const isWindows = process.platform === 'win32';
     const child = spawn(
-      isWindows ? (process.env.ComSpec ?? 'cmd.exe') : 'sh',
+      isWindows
+        ? (process.env.ComSpec ??
+            `${process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows'}\\System32\\cmd.exe`)
+        : 'sh',
       isWindows ? ['/d', '/s', '/c', command] : ['-c', command],
       {
         cwd: workspaceRoot,

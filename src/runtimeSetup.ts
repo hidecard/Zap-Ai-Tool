@@ -81,6 +81,10 @@ async function isExecutableFile(path: string): Promise<boolean> {
   try {
     const info = await stat(path);
     if (!info.isFile()) return false;
+    // Windows has no executable bit: access(X_OK) there is unreliable for
+    // .exe files, so existence as a regular file is the check. POSIX keeps
+    // the real X_OK test.
+    if (process.platform === 'win32') return true;
     await access(path, constants.X_OK);
     return true;
   } catch {
@@ -177,7 +181,9 @@ export async function detectLlamaServer(options: DetectRuntimeOptions): Promise<
 /** Rejects absolute paths, `..` escapes, and drive-letter tricks. */
 export function safeEntryPath(destinationDirectory: string, entryName: string): string {
   const normalized = entryName.replace(/\\/g, '/');
-  if (normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized))
+  // A colon anywhere is a drive letter or an NTFS alternate data stream on
+  // Windows (`file.txt:hidden`), never a legitimate llama.cpp entry name.
+  if (normalized.startsWith('/') || normalized.includes(':'))
     throw new Error(`Refusing unsafe archive entry: ${entryName}`);
   const target = resolve(destinationDirectory, normalized);
   const root = resolve(destinationDirectory);
@@ -273,16 +279,21 @@ export async function extractRuntimeArchive(
   destinationDirectory: string,
 ): Promise<string[]> {
   const archive = await readFile(archivePath);
-  const entries = archivePath.endsWith('.zip')
-    ? readZipEntries(archive)
-    : readTarGzEntries(archive);
+  // Decide by magic bytes, not the file name: a renamed or mislabelled
+  // download must still extract (or fail as corrupt), never shell out to a
+  // system tar/unzip that may not exist on Windows.
+  const isZip = archive.length >= 4 && archive.readUInt32LE(0) === 0x04034b50;
+  const isGzip = archive.length >= 2 && archive[0] === 0x1f && archive[1] === 0x8b;
+  if (!isZip && !isGzip)
+    throw new Error('Downloaded file is not a zip or tar.gz archive. Try installing again.');
+  const entries = isZip ? readZipEntries(archive) : readTarGzEntries(archive);
   if (entries.length === 0) throw new Error('Downloaded archive contained no files.');
   const written: string[] = [];
   for (const entry of entries) {
     const target = safeEntryPath(destinationDirectory, entry.name);
     await mkdir(dirname(target), { recursive: true });
     await writeFile(target, entry.data);
-    if (entry.executable || basename(target).startsWith('llama-'))
+    if (process.platform !== 'win32' && (entry.executable || basename(target).startsWith('llama-')))
       await chmod(target, 0o755).catch(() => undefined);
     written.push(target);
   }

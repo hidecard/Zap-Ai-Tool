@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
+import { realpath } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { isAbsolute, join, relative } from 'node:path';
+import { join, posix, relative, resolve, win32 } from 'node:path';
 import type { FileDiff } from './domain.js';
 import { isProtectedWorkspacePath } from './pathSafety.js';
 import { readWorkspaceFileIfExists } from './tools.js';
@@ -32,24 +33,62 @@ export interface GitFileDiff {
   diff: FileDiff;
 }
 
-const GIT_TIMEOUT_MS = 10_000;
+const GIT_TIMEOUT_MS = 30_000;
 
 function gitEnv(): NodeJS.ProcessEnv {
-  return {
+  const env: NodeJS.ProcessEnv = {
     ...process.env,
     GIT_OPTIONAL_LOCKS: '0',
     GIT_TERMINAL_PROMPT: '0',
     GIT_PAGER: 'cat',
   };
+  if (process.platform === 'win32') {
+    // A packaged GUI app can start with a minimal environment. git.exe and
+    // the helpers it spawns need SystemRoot/ComSpec/PATHEXT, and PATH may
+    // arrive under the `Path` spelling only.
+    env.SystemRoot ??= env.windir ?? 'C:\\Windows';
+    env.windir ??= env.SystemRoot;
+    env.ComSpec ??= join(env.SystemRoot, 'System32', 'cmd.exe');
+    env.PATHEXT ??= '.COM;.EXE;.BAT;.CMD';
+    env.PATH ??= env.Path;
+    env.Path ??= env.PATH;
+  }
+  return env;
 }
 
 async function git(cwd: string, args: string[]): Promise<string> {
   const { stdout } = await run(
-    'git',
-    ['-C', cwd, '--no-pager', '-c', 'core.quotepath=false', ...args],
+    process.platform === 'win32' ? 'git.exe' : 'git',
+    [
+      '-C',
+      cwd,
+      '--no-pager',
+      '-c',
+      'core.quotepath=false',
+      // The user explicitly selected this workspace; trust exactly it so a
+      // repository owned by another account still reports status instead of
+      // failing with "dubious ownership".
+      '-c',
+      `safe.directory=${cwd.replaceAll('\\', '/')}`,
+      ...args,
+    ],
     { env: gitEnv(), timeout: GIT_TIMEOUT_MS, maxBuffer: 64 * 1024 * 1024, windowsHide: true },
   );
   return stdout;
+}
+
+/**
+ * Canonical form of a directory for path comparison. On Windows this
+ * expands 8.3 short names, resolves junctions/symlinks, and returns the
+ * on-disk casing, so a root reported by git (`C:/Users/...`) compares
+ * equal to the same folder picked through the OS (`C:\Users\RUNNER~1\...`).
+ */
+async function canonicalDirectory(path: string): Promise<string> {
+  try {
+    return await realpath(path);
+  } catch {
+    return resolve(path);
+  }
 }
 
 function mapStatus(code: string): GitChangeStatus {
@@ -76,6 +115,10 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
   }
   if (!repositoryRoot)
     return { available: false, entries: [], message: 'Git repository not found.' };
+  // Compare canonical forms: git reports forward-slash paths on Windows,
+  // while the workspace may carry backslashes, short names, or a junction.
+  repositoryRoot = await canonicalDirectory(repositoryRoot);
+  const canonicalWorkspace = await canonicalDirectory(workspaceRoot);
 
   let branch: string | undefined;
   try {
@@ -106,7 +149,7 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
         originalPath = fields[index + 1];
         index += 1;
       }
-      const workspacePath = normalizeWorkspacePath(repositoryRoot, workspaceRoot, target);
+      const workspacePath = normalizeWorkspacePath(repositoryRoot, canonicalWorkspace, target);
       if (!workspacePath || isProtectedWorkspacePath(workspacePath)) continue;
       entries.push({
         path: workspacePath,
@@ -115,7 +158,8 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
         ...(originalPath
           ? {
               originalPath:
-                normalizeWorkspacePath(repositoryRoot, workspaceRoot, originalPath) ?? originalPath,
+                normalizeWorkspacePath(repositoryRoot, canonicalWorkspace, originalPath) ??
+                originalPath,
             }
           : {}),
       });
@@ -126,7 +170,13 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
       repositoryRoot,
       ...(branch === undefined ? {} : { branch }),
       entries: [],
-      message: `git status failed: ${error instanceof Error ? error.message : String(error)}`,
+      message: `git status failed: ${
+        error && typeof error === 'object' && 'stderr' in error && error.stderr
+          ? String(error.stderr).trim()
+          : error instanceof Error
+            ? error.message
+            : String(error)
+      }`,
     };
   }
 
@@ -139,14 +189,43 @@ export async function readGitStatus(workspaceRoot: string): Promise<GitSnapshot>
   };
 }
 
-function normalizeWorkspacePath(
+/**
+ * Maps a repository-relative porcelain path into the workspace, or returns
+ * undefined when it falls outside. Windows paths compare case-insensitively
+ * and mix `/` (git output) with `\` (OS paths); both spellings of the same
+ * folder must match or every entry is silently dropped as "outside".
+ */
+export function normalizeWorkspacePath(
   repositoryRoot: string,
   workspaceRoot: string,
   repoPath: string,
+  platform: string = process.platform,
 ): string | undefined {
-  const absolute = isAbsolute(repoPath) ? repoPath : join(repositoryRoot, repoPath);
-  const relativePath = relative(workspaceRoot, absolute).replaceAll('\\', '/');
-  if (!relativePath || relativePath.startsWith('..')) return undefined;
+  const pathApi = platform === 'win32' ? win32 : posix;
+  const cleanRepoPath = repoPath.replace(/\r$/, '');
+  const absolute = pathApi.isAbsolute(cleanRepoPath)
+    ? cleanRepoPath
+    : pathApi.join(repositoryRoot, cleanRepoPath);
+  let relativePath = pathApi.relative(workspaceRoot, absolute).replaceAll('\\', '/');
+  if (
+    platform === 'win32' &&
+    (relativePath.startsWith('../') || relativePath === '..' || pathApi.isAbsolute(relativePath))
+  ) {
+    // relative() is case-sensitive about drive/segment casing in some Node
+    // versions; retry with both sides lowercased and keep the original
+    // casing of the tail segments.
+    const workspaceNorm = workspaceRoot.replaceAll('\\', '/').replace(/\/$/, '');
+    const absoluteNorm = absolute.replaceAll('\\', '/');
+    if (absoluteNorm.toLowerCase().startsWith(`${workspaceNorm.toLowerCase()}/`))
+      relativePath = absoluteNorm.slice(workspaceNorm.length + 1);
+  }
+  if (
+    !relativePath ||
+    relativePath === '..' ||
+    relativePath.startsWith('../') ||
+    pathApi.isAbsolute(relativePath)
+  )
+    return undefined;
   return relativePath;
 }
 
