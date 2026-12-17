@@ -1870,3 +1870,101 @@ button {
   font-size: 10px;
   cursor: pointer;
 }
+
+/* @file mentions + /slash command picker and chips */
+.mention-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 8px 8px 0;
+}
+.mention-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px 2px 7px;
+  border: 1px solid #2f5c4a;
+  border-radius: 999px;
+  background: #12291f;
+  color: #8fe3c0;
+  font:
+    9.5px 'DM Mono',
+    monospace;
+  overflow-wrap: anywhere;
+}
+.mention-chip.rejected {
+  border-color: #6b3a44;
+  background: #2a1620;
+  color: #ff9dab;
+}
+.mention-chip button {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+.prompt-picker {
+  list-style: none;
+  margin: 8px 8px 0;
+  padding: 4px;
+  border: 1px solid #34536e;
+  border-radius: 7px;
+  background: #0f1e30;
+  max-height: 220px;
+  overflow: auto;
+}
+.prompt-picker button {
+  width: 100%;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: #dce8f6;
+  text-align: left;
+  font-size: 11px;
+  cursor: pointer;
+  min-width: 0;
+}
+.prompt-picker button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'DM Mono', monospace;
+  font-size: 10.5px;
+}
+.prompt-picker button small {
+  margin-left: auto;
+  flex: none;
+  color: #83a0bb;
+  font-size: 9.5px;
+}
+.prompt-picker button.active {
+  background: #1b324a;
+}
+.prompt-picker-empty {
+  margin: 8px 8px 0;
+  padding: 7px 9px;
+  border: 1px solid #34536e;
+  border-radius: 7px;
+  color: #83a0bb;
+  font-size: 10px;
+}
+.mention-rejected {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+.mention-rejected small {
+  color: #ff9dab !important;
+}

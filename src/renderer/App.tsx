@@ -15,6 +15,15 @@ import type { AgentProgressEvent } from '../agentRunner.js';
 import type { AppSettings } from '../settings.js';
 import type { WorkspaceConfig } from '../workspace.js';
 import { buildRepoIndex, selectContext, type ContextPreview } from '../repoMap.js';
+import {
+  expandPrompt,
+  filterSlashCommands,
+  fuzzyFilterFiles,
+  mentionedPaths,
+  removeMention,
+  SLASH_COMMANDS,
+  validateMentions,
+} from '../promptCommands.js';
 import { Editor } from './components/Editor.js';
 import { ReviewDialog, type ReviewSelections } from './components/ReviewDialog.js';
 import { SearchPanel } from './components/SearchPanel.js';
@@ -245,6 +254,14 @@ export function App(): ReactElement {
   const [lastBuildRequest, setLastBuildRequest] = useState('');
   const [lastDraftMode, setLastDraftMode] = useState<'build' | 'agent'>('build');
   const [contextPreview, setContextPreview] = useState<ContextPreview | null>(null);
+  const [picker, setPicker] = useState<{
+    kind: 'mention' | 'slash';
+    query: string;
+    /** Offset of the '@' or '/' trigger in the prompt. */
+    start: number;
+    index: number;
+  } | null>(null);
+  const promptRef = useRef<HTMLTextAreaElement>(null);
   const [excludedContextPaths, setExcludedContextPaths] = useState<string[]>([]);
   const [creatingFile, setCreatingFile] = useState(false);
   const [newFilePath, setNewFilePath] = useState('');
@@ -326,6 +343,7 @@ export function App(): ReactElement {
             ...selectContext(index, prompt, {
               ...(activeFile ? { selectedPath: activeFile } : {}),
               excludePaths: excludedContextPaths,
+              mentionedPaths: mentionedPaths(prompt),
             }),
             cacheHit: true,
             truncated: false,
@@ -593,9 +611,77 @@ export function App(): ReactElement {
       );
   };
 
+  const workspaceFilePaths = useMemo(
+    () =>
+      (workspace?.files ?? [])
+        .filter((file) => file.kind === 'file')
+        .map((file) => file.relativePath),
+    [workspace],
+  );
+  const mentionValidation = useMemo(
+    () => validateMentions(mentionedPaths(prompt), workspaceFilePaths),
+    [prompt, workspaceFilePaths],
+  );
+  const pickerItems = useMemo((): { label: string; detail: string; insert: string }[] => {
+    if (!picker) return [];
+    if (picker.kind === 'slash')
+      return filterSlashCommands(picker.query).map((command) => ({
+        label: `/${command.name}`,
+        detail: command.description,
+        insert: `/${command.name} `,
+      }));
+    return fuzzyFilterFiles(picker.query, workspaceFilePaths).map((path) => ({
+      label: path,
+      detail: baseName(path),
+      insert: path.includes(' ') ? `@"${path}" ` : `@${path} `,
+    }));
+  }, [picker, workspaceFilePaths]);
+
+  /** Opens/updates the @file or /command picker from the caret position. */
+  const updatePicker = (value: string, caret: number): void => {
+    const before = value.slice(0, caret);
+    const slash = before.match(/^\/([a-z-]*)$/i);
+    if (slash) {
+      setPicker({ kind: 'slash', query: slash[1] ?? '', start: 0, index: 0 });
+      return;
+    }
+    const mention = before.match(/(^|\s)@([^\s@]*)$/);
+    if (mention && workspace) {
+      setPicker({
+        kind: 'mention',
+        query: mention[2] ?? '',
+        start: caret - (mention[2]?.length ?? 0) - 1,
+        index: 0,
+      });
+      return;
+    }
+    setPicker(null);
+  };
+
+  const choosePickerItem = (item: { insert: string }): void => {
+    if (!picker) return;
+    const caret = promptRef.current?.selectionStart ?? prompt.length;
+    const next = prompt.slice(0, picker.start) + item.insert + prompt.slice(caret);
+    setPrompt(next);
+    setPicker(null);
+    const position = picker.start + item.insert.length;
+    window.requestAnimationFrame(() => {
+      promptRef.current?.focus();
+      promptRef.current?.setSelectionRange(position, position);
+    });
+  };
+
   const runPrompt = async (): Promise<void> => {
     if (requestBusy || !prompt.trim()) return;
-    const request = prompt.trim();
+    const expanded = expandPrompt(prompt, activePath || undefined);
+    if (expanded.unknownCommand) {
+      setAgentResponse(
+        `Unknown command /${expanded.unknownCommand}. Available: ${SLASH_COMMANDS.map((command) => `/${command.name}`).join(', ')}. Nothing was sent.`,
+      );
+      setActivity(`Unknown command /${expanded.unknownCommand}`);
+      return;
+    }
+    const request = expanded.text;
     if (!previewMode && state.status !== 'ready') {
       setActivity('Select a model and wait until it is ready before sending a prompt.');
       setActivityLog((items) => ['Prompt blocked · no ready model', ...items].slice(0, 8));
@@ -1431,15 +1517,21 @@ export function App(): ReactElement {
                           {file.path}
                         </span>
                         <span className="smart-context-score">
-                          {file.reason === 'selected file' ? 'selected' : file.score.toFixed(1)}
+                          {file.reason === 'selected file'
+                            ? 'selected'
+                            : file.mentioned
+                              ? '@ mentioned'
+                              : file.score.toFixed(1)}
                         </span>
                         {file.reason !== 'selected file' && (
                           <button
                             type="button"
                             aria-label={`Remove ${file.path} from context`}
-                            title="Remove from context"
+                            title={file.mentioned ? 'Remove @mention' : 'Remove from context'}
                             onClick={() =>
-                              setExcludedContextPaths((paths) => [...paths, file.path])
+                              file.mentioned
+                                ? setPrompt((value) => removeMention(value, file.path))
+                                : setExcludedContextPaths((paths) => [...paths, file.path])
                             }
                           >
                             ×
@@ -1459,6 +1551,17 @@ export function App(): ReactElement {
                 <small className="smart-context-empty">
                   Type a request and Zap will rank the most relevant files here.
                 </small>
+              )}
+              {contextPreview && contextPreview.rejectedMentions.length > 0 && (
+                <ul className="mention-rejected">
+                  {contextPreview.rejectedMentions.map((rejected) => (
+                    <li key={rejected.path}>
+                      <small>
+                        @{rejected.path} not included — {rejected.reason}
+                      </small>
+                    </li>
+                  ))}
+                </ul>
               )}
               {excludedContextPaths.length > 0 && (
                 <button
@@ -1515,16 +1618,16 @@ export function App(): ReactElement {
             </div>
           )}
           <div className="suggestion-list">
-            <button onClick={() => setPrompt('Explain this file and suggest improvements')}>
-              ⌁ <span>Explain this file</span>
+            <button onClick={() => setPrompt('/explain ')}>
+              ⌁ <span>/explain — explain this file</span>
               <b>›</b>
             </button>
-            <button onClick={() => setPrompt('Find and fix the next issue')}>
-              ⌁ <span>Find the next issue</span>
+            <button onClick={() => setPrompt('/fix ')}>
+              ⌁ <span>/fix — find and fix the next issue</span>
               <b>›</b>
             </button>
-            <button onClick={() => setPrompt('Add tests for this module')}>
-              ⌁ <span>Add tests for this module</span>
+            <button onClick={() => setPrompt('/test ')}>
+              ⌁ <span>/test — add tests for this module</span>
               <b>›</b>
             </button>
           </div>
@@ -1552,11 +1655,106 @@ export function App(): ReactElement {
                 Agent
               </button>
             </div>
+            {(mentionValidation.accepted.length > 0 || mentionValidation.rejected.length > 0) && (
+              <div className="mention-chips" aria-live="polite">
+                {mentionValidation.accepted.map((path) => (
+                  <span key={path} className="mention-chip" title={`${path} will be included`}>
+                    @{path}
+                    <button
+                      type="button"
+                      aria-label={`Remove mention ${path}`}
+                      onClick={() => setPrompt((value) => removeMention(value, path))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+                {mentionValidation.rejected.map((rejected) => (
+                  <span
+                    key={rejected.path}
+                    className="mention-chip rejected"
+                    title={rejected.reason}
+                  >
+                    @{rejected.path} — not included
+                    <button
+                      type="button"
+                      aria-label={`Remove mention ${rejected.path}`}
+                      onClick={() => setPrompt((value) => removeMention(value, rejected.path))}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {picker && pickerItems.length > 0 && (
+              <ul className="prompt-picker" role="listbox">
+                {pickerItems.map((item, index) => (
+                  <li key={item.label}>
+                    <button
+                      type="button"
+                      role="option"
+                      aria-selected={index === picker.index}
+                      className={index === picker.index ? 'active' : ''}
+                      onMouseDown={(event) => {
+                        event.preventDefault();
+                        choosePickerItem(item);
+                      }}
+                      onMouseEnter={() =>
+                        setPicker((current) => (current ? { ...current, index } : current))
+                      }
+                    >
+                      <span>{item.label}</span>
+                      <small>{item.detail}</small>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {picker && pickerItems.length === 0 && (
+              <div className="prompt-picker-empty">
+                {picker.kind === 'mention'
+                  ? 'No matching project file (protected files cannot be mentioned).'
+                  : 'No matching command.'}
+              </div>
+            )}
             <textarea
+              ref={promptRef}
               value={prompt}
-              onChange={(event) => setPrompt(event.target.value)}
+              onChange={(event) => {
+                setPrompt(event.target.value);
+                updatePicker(event.target.value, event.target.selectionStart ?? 0);
+              }}
+              onClick={(event) => updatePicker(prompt, event.currentTarget.selectionStart ?? 0)}
               disabled={requestBusy}
               onKeyDown={(event) => {
+                if (picker && pickerItems.length > 0) {
+                  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    event.preventDefault();
+                    const delta = event.key === 'ArrowDown' ? 1 : -1;
+                    setPicker((current) =>
+                      current
+                        ? {
+                            ...current,
+                            index:
+                              (current.index + delta + pickerItems.length) % pickerItems.length,
+                          }
+                        : current,
+                    );
+                    return;
+                  }
+                  if (event.key === 'Enter' || event.key === 'Tab') {
+                    event.preventDefault();
+                    const item = pickerItems[picker.index] ?? pickerItems[0];
+                    if (item) choosePickerItem(item);
+                    return;
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setPicker(null);
+                    return;
+                  }
+                }
                 if (event.key === 'Enter' && !event.shiftKey) {
                   event.preventDefault();
                   void runPrompt();
@@ -1564,14 +1762,14 @@ export function App(): ReactElement {
               }}
               placeholder={
                 agentMode === 'build'
-                  ? 'Describe a change to this file or the related project…'
+                  ? 'Describe a change… @file to include, /fix /test /refactor…'
                   : agentMode === 'agent'
-                    ? 'Describe a task for the local agent…'
-                    : 'Ask about your selected file…'
+                    ? 'Describe a task… @file to include, /explain /fix…'
+                    : 'Ask about your selected file… @file to include more'
               }
             />
             <div className="composer-footer">
-              <span>↵ to send · Shift+↵ for newline</span>
+              <span>↵ send · @file include · /command · Shift+↵ newline</span>
               <button
                 className="send-button"
                 onClick={() => void runPrompt()}
