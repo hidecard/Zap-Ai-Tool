@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { realpath } from 'node:fs/promises';
 import { promisify } from 'node:util';
-import { join, posix, relative, resolve, win32 } from 'node:path';
+import { join, posix, resolve, win32 } from 'node:path';
 import type { FileDiff } from './domain.js';
 import { isProtectedWorkspacePath } from './pathSafety.js';
 import { readWorkspaceFileIfExists } from './tools.js';
@@ -230,6 +230,22 @@ export function normalizeWorkspacePath(
 }
 
 /**
+ * Path spec for the committed version of a workspace file, relative to the
+ * workspace directory git runs in (`HEAD:./<path>`). Building the spec from
+ * the workspace-relative path avoids relativizing the workspace against the
+ * canonical repository root: on Windows the workspace may carry an 8.3 short
+ * name (`C:\Users\RUNNER~1\...`) while the canonical root uses the long name,
+ * and a lexical relative() between those spellings yields `../../...`, which
+ * `git show` rejects. Returns undefined for paths that escape the workspace.
+ */
+export function headPathSpec(workspacePath: string): string | undefined {
+  const normalized = workspacePath.replaceAll('\\', '/').replace(/^\.\//, '');
+  if (!normalized || normalized.startsWith('/') || /^[a-zA-Z]:/.test(normalized)) return undefined;
+  if (normalized.split('/').some((segment) => segment === '..' || segment === '')) return undefined;
+  return `HEAD:./${normalized}`;
+}
+
+/**
  * Builds a whole-file diff for one repository path: the committed version from
  * HEAD against the current file on disk. Untracked files report an empty
  * before-content so the normal review flow can create them.
@@ -242,16 +258,17 @@ export async function readGitFileDiff(
   if (!status.available || !status.repositoryRoot) return undefined;
   const entry = status.entries.find((candidate) => candidate.path === workspacePath);
   if (!entry) return undefined;
-  const repoPath = relative(status.repositoryRoot, join(workspaceRoot, workspacePath)).replaceAll(
-    '\\',
-    '/',
-  );
   let before = '';
   if (entry.status !== 'untracked' && entry.status !== 'added') {
+    // A renamed file's committed content lives under its original path.
+    const spec = headPathSpec(entry.originalPath ?? entry.path);
+    if (!spec) return undefined;
     try {
-      before = await git(workspaceRoot, ['show', `HEAD:${repoPath}`]);
+      before = await git(workspaceRoot, ['show', spec]);
     } catch {
-      before = '';
+      // The file is tracked, so HEAD must hold it; report no diff instead of
+      // a misleading empty before-content that looks like a new file.
+      return undefined;
     }
   }
   const after =
