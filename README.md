@@ -2,6 +2,8 @@
 
 > A local-first Windows/Linux desktop coding assistant powered by GGUF models and llama.cpp.
 
+> **Status: v0.4.0 is the latest release** (Windows/Linux installers, unsigned — Windows SmartScreen may warn). There is no macOS build/config yet. Zap Ai Tool keeps its name; it is separate from the Zepa programming language.
+
 ## Overview
 
 Zap Ai Tool is an Electron application for browsing a local project, asking questions about the selected file, and drafting changes with a local model. Build mode proposes unified-diff partial patches (preferred for small changes) or whole-file replacements for up to eight existing or new files. The new Agent mode runs a bounded local-model loop: it can read a few relevant project files, optionally request permission to run a terminal command, use that command's result to continue, and prepare changes for human review. Neither mode writes files before the user reviews and approves the proposal. Approved patches are applied transactionally, backed up, and can be rolled back from Approved Changes.
@@ -42,7 +44,7 @@ A user-invoked terminal is available in the selected project. Commands run only 
 - Patch application writes each approved file with a single atomic replacement (deletions remove the file); the partial-patch format narrows what the model must generate, and hunk selection narrows _what_ is written.
 - Git write is stage/unstage/commit only, each step user-confirmed; Zap never pushes, amends, or bypasses hooks.
 - The terminal safety checks are defense-in-depth, not a real sandbox. Commands execute with the user's account and can affect anything that account can access; the allow-list restricts _which_ commands may run, not what a command can do.
-- The model compatibility matrix (Llama, DeepSeek, Qwen) is still unverified beyond one small Llama3-compatible GGUF.
+- The model compatibility matrix (Llama, DeepSeek, Qwen) is still unverified beyond one small Llama3-compatible GGUF; first launch and Qwen Coder 3B/7B on a real machine are not yet verified. The linked compatibility notes are not a verification claim.
 - The application is not code-signed yet, so Windows SmartScreen may show an unknown-publisher warning.
 
 ## Safety principles
